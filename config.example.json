@@ -1,5 +1,9 @@
 {
-  "bot": {"user_id": 3057123456, "nickname": "NekoBot", "mode": "mock"},
+  "bot": {
+    "user_id": 3057123456,
+    "nickname": "NekoBot",
+    "mode": "mock"
+  },
   "onebot": {
     "http_host": "127.0.0.1",
     "http_port": 6700,
@@ -12,7 +16,46 @@
     "report_self_message": false,
     "post_format": "array"
   },
-  "admin": {"host": "127.0.0.1", "port": 6710, "password": "", "enabled": true},
-  "watcher": {"jsonl": "", "poll_seconds": 1.0},
-  "logging": {"level": "info", "buffer": 500}
+  "admin": {
+    "host": "127.0.0.1",
+    "port": 6710,
+    "password": "",
+    "enabled": true
+  },
+  "watcher": {
+    "jsonl": "",
+    "poll_seconds": 1.0
+  },
+  "logging": {
+    "level": "info",
+    "buffer": 500
+  },
+  "protocols": {
+    "onebot12": {
+      "enabled": false,
+      "host": "127.0.0.1",
+      "port": 6720,
+      "http_port": 6721,
+      "access_token": ""
+    },
+    "satori": {
+      "enabled": false,
+      "host": "127.0.0.1",
+      "ws_port": 6730,
+      "http_port": 6731,
+      "token": ""
+    },
+    "webhook": {
+      "enabled": false,
+      "urls": [],
+      "secret": "",
+      "event_types": [
+        "message",
+        "notice",
+        "meta_event"
+      ],
+      "timeout": 5.0,
+      "retries": 2
+    }
+  }
 }

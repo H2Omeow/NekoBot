@@ -19,6 +19,9 @@ from .events import EventBus
 from .onebot_http import OneBotHttpServer
 from .onebot_ws import OneBotWsServer
 from .store import Store
+from .protocols.onebot12 import Ob12WsServer, OneBot12Http
+from .protocols.satori import SatoriServer
+from .protocols.webhook import WebhookNotifier
 from .watcher_ingest import WatcherIngest
 
 log = logging.getLogger("nekobot")
@@ -51,6 +54,10 @@ class NekoBot:
         # store emits message events -> bus -> WS clients / admin SSE
         self.store.subscribe(self.bus.emit)
 
+        self.ob12_ws: Ob12WsServer | None = None
+        self.ob12_http: OneBot12Http | None = None
+        self.satori: SatoriServer | None = None
+        self.webhook: WebhookNotifier | None = None
         static_dir = Path(__file__).parent / "admin" / "static"
         self.http_server = OneBotHttpServer(
             self.ctx,
@@ -91,6 +98,7 @@ class NekoBot:
             "config_path": str(self.config.path) if self.config.path else "",
             "backend": self.backend_status(),
             "onebot": self.onebot_status(),
+            "protocols": self.protocol_status(),
         }
         self.ingest: WatcherIngest | None = None
         self.heartbeat_thread: threading.Thread | None = None
@@ -111,9 +119,52 @@ class NekoBot:
             "access_token": bool(self.config.onebot.get("access_token")),
         }
 
+    def protocol_status(self) -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = [
+            {
+                "name": "onebot11",
+                "enabled": True,
+                "http_port": self.http_server.port,
+                "ws_port": self.ws_server.port,
+                "connections": self.ws_server.connections(),
+            }
+        ]
+        proto = self.config.protocols
+        ob12 = proto.get("onebot12") or {}
+        items.append(
+            {
+                "name": "onebot12",
+                "enabled": bool(ob12.get("enabled")),
+                "ws_port": self.ob12_ws.port if self.ob12_ws else 0,
+                "http_port": self.ob12_http.port if self.ob12_http else 0,
+                "connections": self.ob12_ws.connections() if self.ob12_ws else 0,
+            }
+        )
+        sat = proto.get("satori") or {}
+        items.append(
+            {
+                "name": "satori",
+                "enabled": bool(sat.get("enabled")),
+                "ws_port": self.satori.port if self.satori else 0,
+                "http_port": self.satori.http_api_port if self.satori else 0,
+                "connections": self.satori.connections() if self.satori else 0,
+            }
+        )
+        hook = proto.get("webhook") or {}
+        items.append(
+            {
+                "name": "webhook",
+                "enabled": bool(hook.get("enabled")),
+                "urls": len(hook.get("urls") or []),
+                "stats": self.webhook.stats() if self.webhook else {},
+            }
+        )
+        return items
+
     def _refresh_admin(self) -> None:
         self.admin_server.extra["backend"] = self.backend_status()
         self.admin_server.extra["onebot"] = self.onebot_status()
+        self.admin_server.extra["protocols"] = self.protocol_status()
 
     # ------------------------------------------------------------------- start
     def start(self) -> "NekoBot":
@@ -125,6 +176,20 @@ class NekoBot:
         self.ws_server.start()
         if bool(self.config.admin.get("enabled", True)):
             self.admin_server.start()
+        proto = self.config.protocols
+        ob12 = proto.get("onebot12") or {}
+        if ob12.get("enabled"):
+            self.ob12_ws = Ob12WsServer(self.ctx, self.bus, dict(ob12)).start()
+            self.ob12_http = OneBot12Http(self.ctx, dict(ob12)).start()
+            log.info("onebot v12 listening ws=%s http=%s", self.ob12_ws.port, self.ob12_http.port)
+        sat = proto.get("satori") or {}
+        if sat.get("enabled"):
+            self.satori = SatoriServer(self.ctx, self.bus, dict(sat)).start()
+            log.info("satori listening ws=%s http=%s", self.satori.port, self.satori.http_api_port)
+        hook = proto.get("webhook") or {}
+        if hook.get("enabled"):
+            self.webhook = WebhookNotifier(self.ctx, self.bus, dict(hook)).start()
+            log.info("webhook enabled: %d url(s)", len(hook.get("urls") or []))
         watcher = str(self.config.watcher.get("jsonl") or "")
         if watcher:
             self.ingest = WatcherIngest(watcher, self.store, float(self.config.watcher.get("poll_seconds") or 1.0)).start()
@@ -167,6 +232,14 @@ class NekoBot:
             self.ingest.stop()
         self.http_server.stop()
         self.ws_server.stop()
+        if self.ob12_ws:
+            self.ob12_ws.stop()
+        if self.ob12_http:
+            self.ob12_http.stop()
+        if self.satori:
+            self.satori.stop()
+        if self.webhook:
+            self.webhook.stop()
         self.admin_server.stop()
 
     # -------------------------------------------------------------- heartbeat

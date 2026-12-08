@@ -104,6 +104,11 @@ class Config:
         return self.data["watcher"]
 
     @property
+    def protocols(self) -> dict:
+        self.data.setdefault("protocols", {})
+        return self.data["protocols"]
+
+    @property
     def logging(self) -> dict:
         return self.data["logging"]
 

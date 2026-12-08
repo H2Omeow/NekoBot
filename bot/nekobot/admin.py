@@ -20,7 +20,7 @@ class LogRing(logging.Handler):
     def __init__(self, capacity: int = 800) -> None:
         super().__init__()
         self.items: deque[dict[str, Any]] = deque(maxlen=capacity)
-        self.lock = threading.Lock()
+        self._ring_lock = threading.Lock()
         self.counter = 0
         self.formatter = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s", "%H:%M:%S")
 
@@ -29,12 +29,12 @@ class LogRing(logging.Handler):
             line = self.formatter.format(record)
         except Exception:
             line = str(record.msg)
-        with self.lock:
+        with self._ring_lock:
             self.counter += 1
             self.items.append({"seq": self.counter, "time": int(record.created), "level": record.levelname, "line": line})
 
     def since(self, seq: int) -> list[dict[str, Any]]:
-        with self.lock:
+        with self._ring_lock:
             return [i for i in self.items if i["seq"] > seq]
 
 
@@ -277,6 +277,7 @@ class AdminServer:
             "store": self.ctx.store.stats(),
             "bus": self.bus.stats(),
             "onebot": self.extra.get("onebot", {}),
+            "protocols": self.extra.get("protocols", []),
             "admin": {"uptime": int(time.time() - self.started), "authed": True},
         }
 
