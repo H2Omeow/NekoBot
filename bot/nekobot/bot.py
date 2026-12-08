@@ -48,7 +48,18 @@ class NekoBot:
 
         self.store = Store(int(self.config.bot.get("user_id") or 0), str(self.config.bot.get("nickname") or "NekoBot"))
         self.bus = EventBus(int(self.config.logging.get("buffer") or 500))
-        self.act = MockAct(self.store, post_format=str(self.config.onebot.get("post_format") or "array"), report_self=bool(self.config.onebot.get("report_self_message")))
+        mode = str(self.config.bot.get("mode") or "mock")
+        if mode == "ui":
+            try:
+                from .act_real import AtSpiAct
+
+                self.act = AtSpiAct(self.store, dict(self.config.bot.get("ui") or {}))
+                log.info("action backend: AT-SPI UI (real QQ client)")
+            except Exception as exc:  # pragma: no cover - depends on desktop
+                log.warning("UI backend unavailable (%s); falling back to mock", exc)
+                self.act = MockAct(self.store, post_format=str(self.config.onebot.get("post_format") or "array"), report_self=bool(self.config.onebot.get("report_self_message")))
+        else:
+            self.act = MockAct(self.store, post_format=str(self.config.onebot.get("post_format") or "array"), report_self=bool(self.config.onebot.get("report_self_message")))
         self.ctx = ActionContext(self.store, self.act, self.bus, dict(self.config.onebot))
 
         # store emits message events -> bus -> WS clients / admin SSE

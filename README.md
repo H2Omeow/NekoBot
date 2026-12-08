@@ -70,8 +70,10 @@ python3 -m nekobot run --config config.example.json
 ## 协议支持
 
 - OneBot v11（HTTP + 正向/反向 WS + token/echo）✅
-- OneBot v12 / Satori v1 / Webhook（M1，开发中）
-- 消息动作：Mock 后端下全部可用；接真实 QQ 后由 ActBackend 驱动 UI。
+- OneBot v12（WS 事件 + HTTP actions）✅
+- Satori v1（Koishi：WS READY/事件 + HTTP API）✅
+- Webhook（HMAC-SHA256 签名 POST，可过滤事件类型）✅
+- 消息动作：Mock 后端全可用；`bot.mode=ui` 时由 AT-SPI 驱动真实 QQ（发送/撤回已实测，见 docs/UI.md）。
 
 ## 测试
 
