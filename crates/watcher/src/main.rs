@@ -1,9 +1,7 @@
 //! nekobot-watcher: tail a decrypted QQ message database and emit JSONL.
 //!
-//! MVP scope: reads a plaintext (already decrypted) nt_msg.db, tracks a
+//! Reads nt_msg.db (plaintext or SQLCipher-encrypted with --key-file), tracks a
 //! (timestamp, msg_id) cursor and emits message events on stdout / to --jsonl.
-//! SQLCipher decryption is provided by the companion qqnt-export pipeline and
-//! will be linked in-repo in a later milestone.
 
 use std::collections::HashSet;
 use std::fs::OpenOptions;
@@ -14,6 +12,7 @@ use std::time::Duration;
 
 use serde_json::json;
 
+
 #[derive(Debug, Clone)]
 struct Args {
     db: PathBuf,
@@ -22,6 +21,8 @@ struct Args {
     start_ts: i64,
     once: bool,
     self_id: i64,
+    key_file: Option<PathBuf>,
+    cache_dir: Option<PathBuf>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -32,6 +33,8 @@ fn parse_args() -> Result<Args, String> {
         start_ts: 0,
         once: false,
         self_id: 0,
+        key_file: None,
+        cache_dir: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
@@ -62,8 +65,16 @@ fn parse_args() -> Result<Args, String> {
                     .map_err(|_| "bad --self-id")?
             }
             "--once" => args.once = true,
+            "--key-file" => {
+                args.key_file = Some(PathBuf::from(it.next().ok_or("--key-file expects a path")?))
+            }
+            "--cache-dir" => {
+                args.cache_dir = Some(PathBuf::from(it.next().ok_or("--cache-dir expects a dir")?))
+            }
             "--help" | "-h" => {
-                println!("nekobot-watcher --db <plain nt_msg.db> [--jsonl out] [--poll 1.0] [--start-ts 0] [--self-id QQ] [--once]");
+                println!(
+                    "nekobot-watcher --db <nt_msg.db> [--key-file key] [--cache-dir dir] [--jsonl out] [--poll 1.0] [--start-ts 0] [--self-id QQ] [--once]"
+                );
                 std::process::exit(0);
             }
             other => return Err(format!("unknown arg: {other}")),
@@ -89,10 +100,94 @@ fn main() {
     }
 }
 
+fn resolve_plain_db(args: &Args) -> Result<PathBuf, String> {
+    if !nekobot_crypto::looks_encrypted(&args.db) {
+        if args.key_file.is_some() {
+            eprintln!("watcher: --db is not an NTQQ encrypted database, opening as plaintext");
+        }
+        return Ok(args.db.clone());
+    }
+    let key_file = args
+        .key_file
+        .as_ref()
+        .ok_or("database is encrypted: pass --key-file (16-byte or 32-hex key)")?;
+    let key = nekobot_crypto::read_key_file(key_file)?;
+    let cache_dir = match &args.cache_dir {
+        Some(d) => d.clone(),
+        None => args.db.parent().unwrap_or_else(|| std::path::Path::new(".")).to_path_buf(),
+    };
+    std::fs::create_dir_all(&cache_dir).map_err(|e| format!("create {}: {e}", cache_dir.display()))?;
+    let stem = args.db.file_name().and_then(|s| s.to_str()).unwrap_or("nt_msg.db");
+    let plain = cache_dir.join(format!("{stem}.plain.db"));
+    let src_meta = std::fs::metadata(&args.db).map_err(|e| format!("stat db: {e}"))?;
+    let wal = args.db.with_extension("db-wal");
+    let wal_len = std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0);
+    let stale = match std::fs::metadata(&plain) {
+        Ok(m) => match m.modified() {
+            Ok(t) => t < src_meta.modified().map_err(|e| format!("stat db: {e}"))?,
+            Err(_) => true,
+        },
+        Err(_) => true,
+    };
+    if stale {
+        eprintln!(
+            "watcher: decrypting {} ({} bytes, wal {} bytes) -> {}",
+            args.db.display(),
+            src_meta.len(),
+            wal_len,
+            plain.display()
+        );
+        let wal_opt = if wal_len > 0 { Some(wal.as_path()) } else { None };
+        let applied = nekobot_crypto::decrypt_db_with_wal(&args.db, wal_opt, &plain, &key, &mut |done, total| {
+            if total > 0 && (done == total || done % 20000 == 0) {
+                eprintln!("watcher: decrypted {done}/{total} pages");
+            }
+        })?;
+        eprintln!("watcher: decrypt ok, wal frames={}", applied.frames);
+    } else {
+        eprintln!("watcher: reuse decrypted cache {}", plain.display());
+    }
+    Ok(plain)
+}
+
+fn table_readable(conn: &rusqlite::Connection, table: &str) -> bool {
+    conn.query_row(
+        &format!("SELECT count(*) FROM {table} NOT INDEXED"),
+        [],
+        |r| r.get::<_, i64>(0),
+    )
+    .is_ok()
+}
+
+fn ensure_readable(db_path: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    let conn = rusqlite::Connection::open_with_flags(
+        db_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .map_err(|e| format!("open {}: {e}", db_path.display()))?;
+    let mut bad: Vec<&str> = Vec::new();
+    for table in ["group_msg_table", "c2c_msg_table"] {
+        if !table_readable(&conn, table) {
+            bad.push(table);
+        }
+    }
+    drop(conn);
+    if bad.is_empty() {
+        return Ok(db_path.to_path_buf());
+    }
+    Err(format!(
+        "decrypted database has an unreadable table {bad:?} (QQ left a corrupt page).\n\
+         one-time recovery: sqlite3 '{}' '.recover' | sqlite3 '<out>.fixed.db' && rerun with --db <out>.fixed.db",
+        db_path.display()
+    ))
+}
+
 fn run(args: Args) -> Result<(), String> {
+    let db_path = resolve_plain_db(&args)?;
+    let db_path = ensure_readable(&db_path)?;
     let conn =
-        rusqlite::Connection::open_with_flags(&args.db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(|e| format!("open {}: {e}", args.db.display()))?;
+        rusqlite::Connection::open_with_flags(&db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|e| format!("open {}: {e}", db_path.display()))?;
     let mut out: Box<dyn Write> = match &args.jsonl {
         Some(p) => Box::new(
             OpenOptions::new()
@@ -142,7 +237,7 @@ fn poll(
 ) -> Result<Vec<(i64, i64, serde_json::Value)>, String> {
     let mut rows = Vec::new();
     let group_sql = "SELECT \"40001\",\"40030\",\"40050\",\"40013\",\"40033\",\"40090\",\"40093\",\"40003\",\"40800\" \
-                     FROM group_msg_table WHERE \"40050\" > ?1 OR (\"40050\" = ?1 AND \"40001\" > ?2) \
+                     FROM group_msg_table NOT INDEXED WHERE \"40050\" > ?1 OR (\"40050\" = ?1 AND \"40001\" > ?2) \
                      ORDER BY \"40050\", \"40001\" LIMIT 500";
     {
         let mut stmt = conn.prepare(group_sql).map_err(|e| e.to_string())?;
@@ -169,7 +264,7 @@ fn poll(
         }
     }
     let c2c_sql = "SELECT \"40001\",\"40027\",\"40050\",\"40013\",\"40033\",\"40090\",\"40093\",\"40003\",\"40800\" \
-                   FROM c2c_msg_table WHERE \"40050\" > ?1 OR (\"40050\" = ?1 AND \"40001\" > ?2) \
+                   FROM c2c_msg_table NOT INDEXED WHERE \"40050\" > ?1 OR (\"40050\" = ?1 AND \"40001\" > ?2) \
                    ORDER BY \"40050\", \"40001\" LIMIT 500";
     {
         let mut stmt = conn.prepare(c2c_sql).map_err(|e| e.to_string())?;

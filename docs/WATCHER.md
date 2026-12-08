@@ -9,18 +9,35 @@ QQ 本地库 nt_msg.db (SQLCipher)
              └─(3) NekoBot WatcherIngest：JSONL → Store → EventBus → 各协议端
 ```
 
-## ① 解密（复用 qqnt-export）
+## ① 解密（内置，v0.5.0+）
+
+watcher 现在**直接读加密库**：检测 1024 字节伪头（偏移 0x20 为 `QQ_NT DB`）→ 短暂
+`SIGSTOP` QQ（快照一致性，读取后立即 `SIGCONT`）→ SQLCipher 流式解密 → 回放 `-wal`
+已提交帧 → 写入缓存 `<db>.plain.db`（mtime 比源库新时自动复用）。
 
 ```bash
-qqnt-desktop --cli \
-  --db-dir ~/.config/QQ/nt_qq_<hash>/nt_db \
+cargo build -p nekobot-watcher --release
+./target/release/nekobot-watcher \
+  --db ~/.config/QQ/nt_qq_<hash>/nt_db/nt_msg.db \
   --key-file ~/.qqnt-key \
-  --work  /tmp/nbwork \
-  --out   /tmp/nbout \
-  --group 10002 --start 2026-12-06
+  --cache-dir ~/.cache/nekobot \
+  --jsonl /tmp/nb-events.jsonl \
+  --self-id 10001 \
+  --start-ts $(date -d '1 hour ago' +%s)
 ```
 
-> 密钥用 `qqnt-desktop --cli --extract-key` 或 GUI「以 root 读取内存」获得；也可以复用已有明文库。
+- 密钥：16 字节 ASCII 或 32 位 hex（也接受 `x'…'`）；`qqnt-desktop --cli --extract-key`
+  或本仓库后续的 UI 助手可获得。
+- 页格式：4096 页；密文 `[0..4048)`，IV `[4048..4064)`，HMAC-SHA1 `[4064..4084)`
+  覆盖 `page[0..4064)`+页号(LE)；page 1 从偏移 16 起、并补 `SQLite format 3\0`。
+- KDF：PBKDF2-HMAC-SHA512(pass, salt, 4000, 32)；HMAC key 用 `salt^0x3a` + 2 轮。
+- WAL：帧头 24B（页码/库大小/盐/校验和），仅回放已提交帧；校验和按头 magic 自动判别
+  BE/LE。实测一次拉取（2.1GB 库 + 39 帧）约 17s，产出 519 条事件。
+- 若 QQ 曾留下损坏页导致某表不可读，watcher 会明确提示一条一次性恢复命令：
+  `sqlite3 <plain> '.recover' | sqlite3 <fixed>`，之后 `--db <fixed>` 继续使用。
+
+> 旧方案仍可用：`qqnt-desktop --cli --db-dir … --key-file … --work …` 先产出明文，
+> 再以 `--db <plain>` 运行 watcher。
 
 ## ② watcher
 
@@ -35,7 +52,7 @@ cargo build -p nekobot-watcher --release
 ```
 
 - 游标 `(40050, 40001)`，每轮每表最多 500 行；`--once` 用于批处理/测试。
-- 真实库实测：2.0GB 库、1 小时窗口 → 519 行事件 / 0.75s。
+- 真实库实测：2.1GB 加密库 → 解密+WAL+轮询 17s → 519 行事件（含自身 1 行）。
 
 ## ③ JSONL 事件格式
 

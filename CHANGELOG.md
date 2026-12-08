@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.5.0 — 内置 SQLCipher 解密
+
+- 新增 `nekobot-crypto` crate：SQLCipher 4 页格式（4096 页、HMAC-SHA1、PBKDF2-SHA512 4000 轮）、
+  密钥文件解析、流式解密、WAL 帧校验与回放、`SIGSTOP` 一致性快照。
+- `nekobot-watcher` 可直接读加密 `nt_msg.db`：`--key-file` + `--cache-dir`，自动检测/解密/缓存复用；
+  损坏页给出 `.recover` 一次性恢复提示。
+- 4 个 Rust 单测（含 WAL 回放）；真实库验证 2.1GB → 519 事件/17s。
+- 文档：`docs/WATCHER.md` 更新；版本号 0.5.0。
+
 ## v0.4.0 (2026-12-08)
 
 - 事件层真库联调：qqnt-export 解密 → `nekobot-watcher` JSONL → `WatcherIngest` → Store/EventBus
