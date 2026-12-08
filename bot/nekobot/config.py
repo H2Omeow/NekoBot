@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 from dataclasses import dataclass, field, asdict
@@ -41,11 +42,35 @@ DEFAULTS: dict[str, Any] = {
         "level": "info",
         "buffer": 500,
     },
+    "protocols": {
+        "onebot12": {
+            "enabled": False,
+            "host": "127.0.0.1",
+            "port": 6720,
+            "http_port": 6721,
+            "access_token": "",
+        },
+        "satori": {
+            "enabled": False,
+            "host": "127.0.0.1",
+            "ws_port": 6730,
+            "http_port": 6731,
+            "token": "",
+        },
+        "webhook": {
+            "enabled": False,
+            "urls": [],
+            "secret": "",
+            "event_types": ["message", "notice", "meta_event"],
+            "timeout": 5.0,
+            "retries": 2,
+        },
+    },
 }
 
 
 def _merge(base: dict, over: dict) -> dict:
-    out = dict(base)
+    out = copy.deepcopy(base)
     for k, v in over.items():
         if isinstance(v, dict) and isinstance(out.get(k), dict):
             out[k] = _merge(out[k], v)

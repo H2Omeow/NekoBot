@@ -90,7 +90,9 @@ class Ob12WsServer:
     def start(self) -> "Ob12WsServer":
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.sock.bind((str(self.config.get("host") or "127.0.0.1"), int(self.config.get("port") or 6720)))
+        port = self.config.get("port")
+        port = 0 if port is None else int(port)
+        self.sock.bind((str(self.config.get("host") or "127.0.0.1"), port))
         self.sock.listen(8)
         self.thread = threading.Thread(target=self._accept, daemon=True, name="ob12-ws")
         self.thread.start()
@@ -280,7 +282,8 @@ class OneBot12Http:
                 self._send(ok({"name": "NekoBot", "protocol": "onebot12", "actions": 1}))
 
         host = str(self.config.get("host") or "127.0.0.1")
-        port = int(self.config.get("http_port") or 6721)
+        _p = self.config.get("http_port")
+        port = 0 if _p is None else int(_p)
         self.httpd = ThreadingHTTPServer((host, port), Handler)
         self.httpd.daemon_threads = True
         threading.Thread(target=self.httpd.serve_forever, daemon=True, name="ob12-http").start()

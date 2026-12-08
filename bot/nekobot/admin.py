@@ -31,7 +31,16 @@ class LogRing(logging.Handler):
             line = str(record.msg)
         with self._ring_lock:
             self.counter += 1
-            self.items.append({"seq": self.counter, "time": int(record.created), "level": record.levelname, "line": line})
+            self.items.append(
+                {
+                    "seq": self.counter,
+                    "time": int(record.created),
+                    "level": record.levelname,
+                    "logger": record.name,
+                    "msg": record.getMessage(),
+                    "line": line,
+                }
+            )
 
     def since(self, seq: int) -> list[dict[str, Any]]:
         with self._ring_lock:
@@ -51,6 +60,7 @@ class AdminServer:
         self.sessions: set[str] = set()
         self.password = str(config.get("password") or "")
         self.started = time.time()
+        self.app_config = extra.get("app_config") if isinstance(extra, dict) else None
 
     # ------------------------------------------------------------------ auth
     def _authed(self, handler: BaseHTTPRequestHandler) -> bool:
@@ -182,6 +192,10 @@ class AdminServer:
             def do_POST(self) -> None:  # noqa: N802
                 parsed = urlparse(self.path)
                 path = parsed.path
+                if path == "/api/logout":
+                    owner.sessions.clear()
+                    self._json({"ok": True}, headers={"Set-Cookie": "nekobot_admin=; Max-Age=0; Path=/; HttpOnly"})
+                    return
                 if path == "/api/login":
                     password = str(self._body().get("password") or "")
                     if not owner.password:
@@ -282,11 +296,19 @@ class AdminServer:
         }
 
     def masked_config(self) -> dict[str, Any]:
-        cfg = json.loads(json.dumps(self.config, ensure_ascii=False))
+        base = self.app_config.data if self.app_config is not None else self.config
+        cfg = json.loads(json.dumps(base, ensure_ascii=False))
         if cfg.get("access_token"):
             cfg["access_token"] = "******"
         if cfg.get("password"):
             cfg["password"] = "******"
+        protocols = cfg.get("protocols")
+        if isinstance(protocols, dict):
+            for sub in protocols.values():
+                if isinstance(sub, dict):
+                    for field in ("access_token", "token", "secret"):
+                        if sub.get(field):
+                            sub[field] = "******"
         return cfg
 
     def events_since(self, since: int) -> list[dict[str, Any]]:
@@ -329,7 +351,7 @@ class AdminServer:
         return {"status": "ok", "data": {"message_id": msg.message_id}}
 
     def save_config(self, body: dict[str, Any]) -> dict[str, Any]:
-        allowed = {"onebot", "admin", "bot", "watcher", "logging"}
+        allowed = {"onebot", "admin", "bot", "watcher", "logging", "protocols"}
         changed = {}
         for key in allowed:
             if key in body and isinstance(body[key], dict):
@@ -337,9 +359,17 @@ class AdminServer:
                     continue
                 if key == "admin" and body[key].get("password") == "******":
                     continue
-                self.config.setdefault(key, {}).update(body[key])
+                if key == "protocols":
+                    for sub in body[key].values():
+                        if isinstance(sub, dict):
+                            for field in ("access_token", "token", "secret"):
+                                if sub.get(field) == "******":
+                                    sub.pop(field, None)
+                target = self.app_config.data if self.app_config is not None else self.config
+                target.setdefault(key, {}).update(body[key])
                 changed[key] = True
-        path = self.extra.get("config_path")
+        target = self.app_config.data if self.app_config is not None else self.config
+        path = str(self.app_config.path) if self.app_config is not None and self.app_config.path else self.extra.get("config_path")
         if path:
-            Path(path).write_text(json.dumps(self.config, ensure_ascii=False, indent=2) + "\n", "utf-8")
+            Path(path).write_text(json.dumps(target, ensure_ascii=False, indent=2) + "\n", "utf-8")
         return {"ok": True, "changed": sorted(changed), "note": "some changes require restart"}

@@ -122,8 +122,10 @@ class SatoriServer:
         self.config = config
         self.token = str(config.get("token") or config.get("access_token") or "")
         self.host = str(config.get("host") or "127.0.0.1")
-        self.ws_port = int(config.get("ws_port") or config.get("port") or 6730)
-        self.http_port = int(config.get("http_port") or 6731)
+        _ws = config.get("ws_port", config.get("port"))
+        self.ws_port = 0 if _ws is None else int(_ws)
+        _hp = config.get("http_port")
+        self.http_port = 0 if _hp is None else int(_hp)
         self.sock: socket.socket | None = None
         self.httpd: ThreadingHTTPServer | None = None
         self.clients: set[socket.socket] = set()

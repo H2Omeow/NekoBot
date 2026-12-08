@@ -74,7 +74,7 @@ class NekoBot:
             self.ctx,
             {
                 "host": str(self.config.onebot.get("http_host") or "127.0.0.1"),
-                "port": int(self.config.onebot.get("http_port") or 6700),
+                "port": 0 if self.config.onebot.get("http_port") is None else int(self.config.onebot.get("http_port")),
                 "access_token": str(self.config.onebot.get("access_token") or ""),
             },
         )
@@ -83,7 +83,7 @@ class NekoBot:
             self.bus,
             {
                 "host": str(self.config.onebot.get("ws_host") or "127.0.0.1"),
-                "port": int(self.config.onebot.get("ws_port") or 6701),
+                "port": 0 if self.config.onebot.get("ws_port") is None else int(self.config.onebot.get("ws_port")),
                 "access_token": str(self.config.onebot.get("access_token") or ""),
             },
         )
@@ -92,7 +92,7 @@ class NekoBot:
             self.bus,
             {
                 "host": str(self.config.admin.get("host") or "127.0.0.1"),
-                "port": int(self.config.admin.get("port") or 6710),
+                "port": 0 if self.config.admin.get("port") is None else int(self.config.admin.get("port")),
                 "password": str(self.config.admin.get("password") or ""),
             },
             static_dir,
@@ -100,6 +100,7 @@ class NekoBot:
             extra={
                 "version": __version__,
                 "config_path": str(self.config.path) if self.config.path else "",
+                "app_config": self.config,
                 "backend": lambda: None,
             },
         )
