@@ -1,0 +1,11 @@
+target/
+__pycache__/
+*.pyc
+.venv/
+*.egg-info/
+*.db
+*.db-wal
+*.db-shm
+*.plain.db
+*.jsonl
+.env

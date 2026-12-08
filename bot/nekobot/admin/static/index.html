@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NekoBot 控制台</title>
+<style>
+:root{--bg:#0f1115;--panel:#171a21;--line:#262b36;--fg:#e6e9ef;--muted:#8b93a3;--accent:#5aa9ff;--ok:#3ecf8e;--warn:#f5a623;--err:#ff6b6b}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Noto Sans CJK SC",sans-serif}
+header{display:flex;align-items:center;gap:12px;padding:10px 16px;background:var(--panel);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
+.logo{font-weight:700;font-size:16px;color:var(--accent)}.badge{padding:2px 8px;border-radius:999px;background:#202633;color:var(--muted);font-size:12px}
+nav{display:flex;gap:4px;margin-left:16px}nav button{background:transparent;border:1px solid transparent;color:var(--muted);padding:6px 12px;border-radius:8px;cursor:pointer}
+nav button.active{background:#202633;color:var(--fg)}main{padding:16px;max-width:1200px;margin:0 auto}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px}
+.card h3{margin:0 0 8px;font-size:13px;color:var(--muted);font-weight:500}
+.kv{display:flex;justify-content:space-between;padding:3px 0;border-bottom:1px dashed #222733;font-size:13px}.kv:last-child{border-bottom:none}.kv b{font-weight:600}
+pre.log{background:#0b0d11;border:1px solid var(--line);border-radius:10px;padding:10px;height:360px;overflow:auto;font:12px/1.5 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap}
+.events{display:flex;flex-direction:column;gap:6px}
+.event{display:flex;gap:10px;align-items:baseline;background:#141821;border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:12px}
+.event .t{color:var(--muted);min-width:64px}.event .k{color:var(--accent);min-width:88px}.event .s{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+textarea,input,select{width:100%;background:#0c0f14;color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:8px;font:13px ui-monospace,Menlo,Consolas,monospace}
+button.act{background:var(--accent);border:none;color:#06121f;font-weight:600;padding:8px 14px;border-radius:8px;cursor:pointer}
+button.ghost{background:#202633;color:var(--fg);border:1px solid var(--line)}
+.row{display:flex;gap:10px;align-items:flex-start}.row>*{flex:1}
+.hint{color:var(--muted);font-size:12px}
+.login{position:fixed;inset:0;background:rgba(0,0,0,.65);display:flex;align-items:center;justify-content:center;z-index:20}
+.login .card{width:340px}.hidden{display:none!important}
+.tag{font-size:11px;padding:1px 6px;border-radius:6px;background:#202633;color:var(--muted);margin-left:6px}
+.status-ok{color:var(--ok)}.status-bad{color:var(--err)}
+</style>
+</head>
+<body>
+<header>
+  <span class="logo">NekoBot</span><span class="badge" id="ver">v0.1.0</span>
+  <nav>
+    <button data-tab="overview" class="active">概览</button>
+    <button data-tab="events">事件流</button>
+    <button data-tab="console">调试台</button>
+    <button data-tab="config">配置</button>
+    <button data-tab="about">关于</button>
+  </nav>
+  <span style="flex:1"></span><span class="badge" id="conn">连接中…</span>
+</header>
+<main>
+  <section id="tab-overview">
+    <div class="grid">
+      <div class="card"><h3>机器人</h3><div id="bot-kv"></div></div>
+      <div class="card"><h3>事件总线</h3><div id="bus-kv"></div></div>
+      <div class="card"><h3>OneBot</h3><div id="onebot-kv"></div></div>
+      <div class="card"><h3>后端</h3><div id="backend-kv"></div></div>
+    </div>
+    <div class="grid" style="margin-top:12px">
+      <div class="card"><h3>最近日志（SSE）</h3><pre class="log" id="logs"></pre></div>
+      <div class="card"><h3>最近事件（SSE）</h3><div class="events" id="events"></div></div>
+    </div>
+  </section>
+  <section id="tab-events" class="hidden">
+    <div class="card"><h3>事件流（JSON）</h3><pre class="log" id="events-full" style="height:520px"></pre></div>
+  </section>
+  <section id="tab-console" class="hidden">
+    <div class="row">
+      <div class="card"><h3>API 调试台</h3>
+        <input id="action" value="get_login_info" placeholder="action">
+        <p class="hint">参数为 JSON 对象</p>
+        <textarea id="params" style="height:180px">{"user_id": 10001, "message": "hello from console"}</textarea>
+        <p><button class="act" id="run">执行</button></p>
+        <pre class="log" id="result" style="height:220px"></pre>
+      </div>
+      <div class="card"><h3>可用 Action（<span id="nac">0</span>）</h3><pre class="log" id="actions" style="height:420px"></pre></div>
+    </div>
+  </section>
+  <section id="tab-config" class="hidden">
+    <div class="card"><h3>配置（保存后部分需重启）</h3>
+      <pre class="log" id="config" style="height:420px;white-space:pre"></pre>
+      <p class="hint">直接编辑下面 JSON，然后点保存。</p>
+      <textarea id="config-edit" style="height:260px"></textarea>
+      <p><button class="act" id="save">保存配置</button></p>
+    </div>
+  </section>
+  <section id="tab-about" class="hidden">
+    <div class="card"><h3>关于</h3>
+      <p>NekoBot —— 真实客户端 QQ 机器人。事件来自本地数据库解密（watcher），动作走官方 QQ 客户端界面（AT-SPI/XTest）。</p>
+      <p class="hint">当前版本为脚手架：后端为 mock 内存实现；UI 自动化层接入后即可收发真实消息。</p>
+      <p class="hint">API：<code>POST /&lt;action&gt;</code>（OneBot v11），WS：<code>/api/ws?access_token=...</code></p>
+    </div>
+  </section>
+</main>
+<div class="login hidden" id="login">
+  <div class="card"><h3>管理后台登录</h3>
+    <input id="pw" type="password" placeholder="管理密码">
+    <p><button class="act" id="dologin">登录</button></p>
+    <p class="hint" id="login-err"></p>
+  </div>
+</div>
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));
+let es = null, ls = null;
+function setKV(el, obj) { $(el).innerHTML = Object.entries(obj).map(([k,v]) => `<div class="kv"><span>${esc(k)}</span><b>${esc(typeof v === "object" ? JSON.stringify(v) : v)}</b></div>`).join(""); }
+async function api(path, opts) { const r = await fetch(path, Object.assign({credentials:"include"}, opts)); if (r.status === 401) { showLogin(); throw new Error("unauthorized"); } return r.json(); }
+function showLogin() { $("#login").classList.remove("hidden"); }
+async function refreshStatus(){
+  try {
+    const s = await api("/api/status"); $("#ver").textContent = "v" + (s.version || "?");
+    setKV("#bot-kv", {"self_id": s.store.self_id, "nickname": s.store.nickname, "消息数": s.store.messages, "会话数": s.store.chats, "运行(s)": s.store.uptime});
+    setKV("#bus-kv", {"监听器": s.bus.listeners, "已发出": s.bus.emitted, "缓冲": s.bus.buffered});
+    setKV("#onebot-kv", {"HTTP 请求": s.onebot.http_requests ?? 0, "WS 连接": s.onebot.ws_connections ?? 0, "端口": (s.onebot.http_port ?? "") + " / " + (s.onebot.ws_port ?? "")});
+    setKV("#backend-kv", {backend: s.backend.name || "mock", ok: s.backend.ok, mode: s.backend.mode || ""});
+    $("#conn").textContent = "已连接";
+  } catch(e) { $("#conn").textContent = "未连接"; }
+}
+function startSSE(){
+  if (es) es.close(); if (ls) ls.close();
+  es = new EventSource("/api/events/stream");
+  es.addEventListener("event", (m) => {
+    const ev = JSON.parse(m.data); const line = `${new Date((ev.time||0)*1000).toLocaleTimeString()}  ${ev.post_type||"?"} ${ev.message_type||ev.notice_type||ev.meta_event_type||""}  ${ev.raw_message||ev.notice_type||""}`;
+    $("#events").prepend(`<div class="event"><span class="t">${esc(new Date((ev.time||0)*1000).toLocaleTimeString())}</span><span class="k">${esc(ev.post_type||"")}</span><span class="s">${esc(ev.raw_message||ev.notice_type||ev.meta_event_type||"")}</span></div>`);
+    while ($("#events").children.length > 30) $("#events").lastChild.remove();
+    $("#events-full").textContent = JSON.stringify(ev, null, 2);
+  });
+  ls = new EventSource("/api/logs/stream");
+  ls.addEventListener("log", (m) => { const x = JSON.parse(m.data); $("#logs").textContent += x.line + "\n"; $("#logs").scrollTop = 1e9; });
+}
+async function loadConfig(){ const c = await api("/api/config"); $("#config").textContent = JSON.stringify(c, null, 2); $("#config-edit").value = JSON.stringify(c, null, 2); }
+async function loadActions(){ const r = await api("/api/actions"); const names = Object.keys(r.actions); $("#nac").textContent = names.length; $("#actions").textContent = names.map(n => `${n}  ${r.actions[n]||""}`).join("\n"); }
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("nav button").forEach(x => x.classList.remove("active")); b.classList.add("active");
+  ["overview","events","console","config","about"].forEach(t => $("#tab-"+t).classList.toggle("hidden", t !== b.dataset.tab));
+  if (b.dataset.tab === "config") loadConfig(); if (b.dataset.tab === "console") loadActions();
+});
+$("#run").onclick = async () => {
+  let params = {}; try { params = JSON.parse($("#params").value || "{}"); } catch(e) { $("#result").textContent = "参数不是合法 JSON: " + e; return; }
+  try { const r = await api("/api/console", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({action: $("#action").value.trim(), params})}); $("#result").textContent = JSON.stringify(r, null, 2); } catch(e) { $("#result").textContent = String(e); }
+};
+$("#save").onclick = async () => {
+  try { const body = JSON.parse($("#config-edit").value); const r = await api("/api/config", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)}); $("#config").textContent = JSON.stringify(r, null, 2); } catch(e) { $("#config").textContent = "保存失败: " + e; }
+};
+$("#dologin").onclick = async () => {
+  try { const r = await fetch("/api/login", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({password: $("#pw").value})}); const j = await r.json(); if (j.ok) { $("#login").classList.add("hidden"); refreshStatus(); startSSE(); } else { $("#login-err").textContent = "密码错误"; } } catch(e) { $("#login-err").textContent = String(e); }
+};
+refreshStatus(); loadActions(); loadConfig(); startSSE(); setInterval(refreshStatus, 5000);
+</script>
+</body>
+</html>

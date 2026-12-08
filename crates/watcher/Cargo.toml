@@ -1,0 +1,11 @@
+[package]
+name = "nekobot-watcher"
+description = "Tail a decrypted QQ message database and emit JSONL events"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nekobot-protocol = { path = "../protocol" }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde_json = "1"
