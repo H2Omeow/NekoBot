@@ -48,6 +48,7 @@ button.ghost{background:#202633;color:var(--fg);border:1px solid var(--line)}
       <div class="card"><h3>机器人</h3><div id="bot-kv"></div></div>
       <div class="card"><h3>事件总线</h3><div id="bus-kv"></div></div>
       <div class="card"><h3>OneBot</h3><div id="onebot-kv"></div></div>
+      <div class="card"><h3>协议适配器</h3><div id="protocols-kv"></div></div>
       <div class="card"><h3>后端</h3><div id="backend-kv"></div></div>
     </div>
     <div class="grid" style="margin-top:12px">
@@ -106,6 +107,8 @@ async function refreshStatus(){
     setKV("#bot-kv", {"self_id": s.store.self_id, "nickname": s.store.nickname, "消息数": s.store.messages, "会话数": s.store.chats, "运行(s)": s.store.uptime});
     setKV("#bus-kv", {"监听器": s.bus.listeners, "已发出": s.bus.emitted, "缓冲": s.bus.buffered});
     setKV("#onebot-kv", {"HTTP 请求": s.onebot.http_requests ?? 0, "WS 连接": s.onebot.ws_connections ?? 0, "端口": (s.onebot.http_port ?? "") + " / " + (s.onebot.ws_port ?? "")});
+    const protos = (s.protocols || []).map(p => ({[p.name]: p.enabled ? "on" : "off", 端口: [p.http_port, p.ws_port, p.ws_port].filter(Boolean).slice(0,2).join(" / "), 连接: p.connections ?? (p.stats ? (p.stats.delivered ?? 0) : 0)}));
+    setKV("#protocols-kv", protos.length ? Object.fromEntries(protos.flatMap(o => Object.entries(o))) : {"状态": "无"});
     setKV("#backend-kv", {backend: s.backend.name || "mock", ok: s.backend.ok, mode: s.backend.mode || ""});
     $("#conn").textContent = "已连接";
   } catch(e) { $("#conn").textContent = "未连接"; }
