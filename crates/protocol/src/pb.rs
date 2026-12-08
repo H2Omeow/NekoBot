@@ -186,7 +186,9 @@ mod tests {
     #[test]
     fn parses_nested_body_text() {
         let mut content = len_field(45101, "你好".as_bytes());
-        content.extend(len_field(45002, &[1]));
+        let mut v = tag(45002, 0);
+        v.extend(varint_bytes(1));
+        content.extend(v);
         let body = len_field(40800, &content);
         assert_eq!(body_text(&body).as_deref(), Some("你好"));
         assert_eq!(varint(&fields(&content), 45002), Some(1));

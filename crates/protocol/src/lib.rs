@@ -70,10 +70,12 @@ impl Event {
     }
 
     pub fn mentions(&self, names: &[&str], uids: &[&str]) -> bool {
-        if self.text.contains('@') {
-            if names.iter().any(|n| !n.is_empty() && self.text.contains(&format!("@{n}"))) {
-                return true;
-            }
+        if self.text.contains('@')
+            && names
+                .iter()
+                .any(|n| !n.is_empty() && self.text.contains(&format!("@{n}")))
+        {
+            return true;
         }
         uids.iter().any(|u| {
             !u.is_empty()
@@ -91,7 +93,11 @@ mod tests {
     fn chat_key_is_stable() {
         assert_eq!(ChatId::Group { group: 42 }.key(), "group:42");
         assert_eq!(
-            ChatId::Private { uid: "u_x".into(), qq: Some(10001) }.key(),
+            ChatId::Private {
+                uid: "u_x".into(),
+                qq: Some(10001)
+            }
+            .key(),
             "private:10001"
         );
     }
