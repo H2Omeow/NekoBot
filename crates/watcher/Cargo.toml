@@ -4,6 +4,7 @@ description = "Tail a decrypted QQ message database and emit JSONL events"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [dependencies]
 nekobot-protocol = { path = "../protocol" }

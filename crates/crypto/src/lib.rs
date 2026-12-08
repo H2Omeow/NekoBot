@@ -83,8 +83,7 @@ pub fn decrypt_page(page: &[u8], pgno: u32, keys: &Keys) -> Result<Vec<u8>, Stri
     let iv = &page[IV_END - 16..];
     let mut iv_arr = [0u8; 16];
     iv_arr.copy_from_slice(&iv[..16]);
-    let mut cipher =
-        Aes256CbcDec::new_from_slices(&keys.enc, &iv_arr).map_err(|e| e.to_string())?;
+    let cipher = Aes256CbcDec::new_from_slices(&keys.enc, &iv_arr).map_err(|e| e.to_string())?;
     let ct = &page[header..CIPHER_END];
     let mut out = vec![0u8; PAGE];
     if pgno == 1 {
@@ -132,7 +131,7 @@ pub fn read_key_file(path: &Path) -> Result<Vec<u8>, String> {
 
 fn hex_decode(hex: &str) -> Result<Vec<u8>, String> {
     let clean: String = hex.chars().filter(|c| !c.is_whitespace()).collect();
-    if clean.len() % 2 != 0 {
+    if !clean.len().is_multiple_of(2) {
         return Err("odd-length hex key".into());
     }
     (0..clean.len() / 2)
@@ -405,6 +404,53 @@ pub fn replay_wal(plain: &fs::File, wal: &Path) -> Result<WalApplied, String> {
     })
 }
 
+/// Best-effort SIGSTOP of the running QQ client so the .db/.db-wal pair we read
+/// is consistent. Dropped (SIGCONT) on scope exit.
+struct PausedQQ {
+    pids: Vec<u32>,
+}
+
+impl PausedQQ {
+    fn try_new() -> PausedQQ {
+        let mut pids = Vec::new();
+        if let Ok(entries) = fs::read_dir("/proc") {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let Some(pid) = name.to_str().and_then(|s| s.parse::<u32>().ok()) else {
+                    continue;
+                };
+                let comm = fs::read_to_string(entry.path().join("comm")).unwrap_or_default();
+                if comm.trim() != "qq" {
+                    continue;
+                }
+                let cmdline = fs::read(entry.path().join("cmdline")).unwrap_or_default();
+                if cmdline.windows(6).any(|w| w == b"--type") {
+                    continue;
+                }
+                let _ = std::process::Command::new("kill")
+                    .args(["-STOP", &pid.to_string()])
+                    .stderr(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .status();
+                pids.push(pid);
+            }
+        }
+        PausedQQ { pids }
+    }
+}
+
+impl Drop for PausedQQ {
+    fn drop(&mut self) {
+        for pid in &self.pids {
+            let _ = std::process::Command::new("kill")
+                .args(["-CONT", &pid.to_string()])
+                .stderr(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .status();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -414,7 +460,7 @@ mod tests {
     fn encrypt_page(plain: &[u8], pgno: u32, keys: &Keys, iv: &[u8; 16]) -> Vec<u8> {
         let header = if pgno == 1 { 16usize } else { 0 };
         let mut page = vec![0u8; PAGE];
-        let mut cipher = cbc::Encryptor::<Aes256>::new_from_slices(&keys.enc, iv).unwrap();
+        let cipher = cbc::Encryptor::<Aes256>::new_from_slices(&keys.enc, iv).unwrap();
         let mut buf = plain[header..CIPHER_END].to_vec();
         cipher
             .encrypt_padded_mut::<cbc::cipher::block_padding::NoPadding>(
@@ -544,50 +590,5 @@ mod tests {
         fs::write(&hex, "0123456789abcdef0123456789abcdef").unwrap();
         assert_eq!(read_key_file(&hex).unwrap().len(), 16);
         fs::remove_dir_all(&dir).ok();
-    }
-}
-
-/// Best-effort SIGSTOP of the running QQ client so the .db/.db-wal pair we read
-/// is consistent. Dropped (SIGCONT) on scope exit.
-struct PausedQQ {
-    pids: Vec<u32>,
-}
-
-impl PausedQQ {
-    fn try_new() -> PausedQQ {
-        let mut pids = Vec::new();
-        if let Ok(entries) = fs::read_dir("/proc") {
-            for entry in entries.flatten() {
-                let name = entry.file_name();
-                let Some(pid) = name.to_str().and_then(|s| s.parse::<u32>().ok()) else {
-                    continue;
-                };
-                let comm = fs::read_to_string(entry.path().join("comm")).unwrap_or_default();
-                if comm.trim() != "qq" {
-                    continue;
-                }
-                let cmdline = fs::read(entry.path().join("cmdline")).unwrap_or_default();
-                if cmdline.windows(6).any(|w| w == b"--type") {
-                    continue;
-                }
-                let _ = std::process::Command::new("kill")
-                    .args(["-STOP", &pid.to_string()])
-                    .status();
-                pids.push(pid);
-            }
-        }
-        PausedQQ { pids }
-    }
-}
-
-impl Drop for PausedQQ {
-    fn drop(&mut self) {
-        for pid in &self.pids {
-            let _ = std::process::Command::new("kill")
-                .args(["-CONT", &pid.to_string()])
-                .stderr(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .status();
-        }
     }
 }
