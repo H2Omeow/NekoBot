@@ -273,10 +273,26 @@ class Registry:
 
     def delete_msg(self, ctx: ActionContext, p: dict) -> dict:
         mid = _int(p, "message_id")
+        msg = ctx.store.get_message(mid)
         try:
             ok = ctx.act.recall(mid)
         except ActError as exc:
             raise ActionError(str(exc), exc.retcode) from exc
+        if ok and msg is not None:
+            notice = {
+                "time": int(__import__("time").time()),
+                "self_id": ctx.store.self_id,
+                "post_type": "notice",
+                "notice_type": "group_recall" if msg.chat_type == "group" else "friend_recall",
+                "message_id": mid,
+                "operator_id": ctx.store.self_id,
+            }
+            if msg.chat_type == "group":
+                notice["group_id"] = msg.chat_id
+            else:
+                notice["user_id"] = msg.sender.user_id or msg.chat_id
+            notice["target_id"] = msg.sender.user_id
+            ctx.bus.emit(notice)
         return {"message_id": mid, "recalled": bool(ok)}
 
     def get_msg(self, ctx: ActionContext, p: dict) -> dict:

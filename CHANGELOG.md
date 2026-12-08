@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.4.0 (2026-12-08)
+
+- 事件层真库联调：qqnt-export 解密 → `nekobot-watcher` JSONL → `WatcherIngest` → Store/EventBus
+- 真库实测：2.0GB nt_msg、1 小时窗口 519 行 JSONL、0.75s；ingest 得 518 条消息 + self 事件
+- `delete_msg` 撤回后推送 OneBot `notice/group_recall|friend_recall` 事件
+- 新增 `tests/test_watcher_ingest.py`（ingest 与 notice 用例）；22 个 Python 单测全绿
+- docs/WATCHER.md（流水线、命令、JSONL schema、限制）
+
 ## v0.3.0 (2026-12-08)
 
 - `locate(message_id)`：QQ 历史窗口搜索 → 右键「定位到聊天」→ 主窗口文本校验，跨虚拟化/懒加载

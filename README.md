@@ -40,6 +40,11 @@ docs/               # 设计、并行窗口、clean-room、路线图
 scripts/dev-xvfb.sh # 无头环境启动 QQ（Xvfb + openbox + D-Bus + 托盘）
 ```
 
+## 事件层（watcher）
+
+真实消息来源：解密后的 `nt_msg.plain.db` → `nekobot-watcher` → JSONL → NekoBot 事件总线。
+详见 [docs/WATCHER.md](docs/WATCHER.md)。实测：2.0GB 库 → 519 条事件/0.75s，ingest 后 Store 518 条消息。
+
 ## 快速开始（开发）
 
 ```bash
@@ -57,6 +62,11 @@ cd bot && python3 -m nekobot --config ../examples/nekobot.toml
 
 - 仅供**自己的账号**、自用与研究；不得用于群发、骚扰、营销或违反腾讯服务条款的用途。
 - 本仓库不包含、不复制任何第三方 GPL/非商业许可项目的代码；接口设计参考其公开文档与行为。
+
+## 事件层（watcher）
+
+真实消息来源：解密后的 `nt_msg.plain.db` → `nekobot-watcher` → JSONL → NekoBot 事件总线。
+详见 [docs/WATCHER.md](docs/WATCHER.md)。实测：2.0GB 库 → 519 条事件/0.75s，ingest 后 Store 518 条消息。
 
 ## 快速开始
 
