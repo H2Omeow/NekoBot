@@ -98,7 +98,15 @@ class Message:
 
     # ------------------------------------------------------------------
     def message_dict(self, post_format: str = "array") -> dict[str, Any]:
-        message = self.segments if post_format == "array" else cq.to_cq(self.segments)
+        segments = list(self.segments)
+        reply_to = self.extra.get("reply_to")
+        if reply_to:
+            segments = [{"type": "reply", "data": {"id": str(reply_to)}}] + segments
+        if post_format == "array":
+            message: Any = segments
+        else:
+            prefix = f"[CQ:reply,id={reply_to}]" if reply_to else ""
+            message = prefix + cq.to_cq(self.segments)
         return {
             "message_id": self.message_id,
             "real_id": self.message_id,

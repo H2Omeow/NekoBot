@@ -155,6 +155,13 @@ class AtSpiAct(ActBackend):
                 break
         return None
 
+    def _bounds(self, node: Any) -> tuple[int, int, int, int]:
+        try:
+            ext = node.get_extents(Atspi.CoordType.SCREEN)
+            return int(ext.x), int(ext.y), int(ext.width), int(ext.height)
+        except Exception:
+            return 0, 0, 0, 0
+
     def _click(self, node: Any, button: int = 1) -> None:
         ext = node.get_extents(Atspi.CoordType.SCREEN)
         x, y = int(ext.x + ext.width / 2), int(ext.y + ext.height / 2)
@@ -210,7 +217,10 @@ class AtSpiAct(ActBackend):
         self._xdotool("type", "--delay", "40", query)
         time.sleep(0.9)
         self._xdotool("key", "--clearmodifiers", "Return")
-        self.wait_title(name or query, timeout=self.window_timeout)
+        if name:
+            self.wait_title(name, timeout=self.window_timeout)
+        else:
+            time.sleep(1.2)
 
     # ----------------------------------------------------------------- send
     def _editor(self, frame: Any) -> Any:
@@ -274,10 +284,7 @@ class AtSpiAct(ActBackend):
                 best = text
         return best
 
-    def send(self, chat_type: str, chat_id: int, segments: list[dict[str, Any]]) -> Message:
-        text = cq.plain_text(segments)
-        frame = self._active_frame()
-        editor = self._editor(frame)
+    def _fill_editor(self, editor: Any, text: str) -> bool:
         self._click(editor)
         self._xdotool("key", "--clearmodifiers", "ctrl+a")
         self._xdotool("key", "--clearmodifiers", "Delete")
@@ -295,6 +302,9 @@ class AtSpiAct(ActBackend):
         time.sleep(0.25)
         if self._editor_text(editor).strip() != text.strip():
             raise ActError("输入框内容校验失败，已中止发送", 1400)
+        return direct_ok
+
+    def _submit(self, frame: Any) -> None:
         def _is_send(n) -> bool:
             cls = self._class_of(n)
             role = self._role(n)
@@ -306,6 +316,13 @@ class AtSpiAct(ActBackend):
         else:
             self._xdotool("key", "--clearmodifiers", "Return")
         time.sleep(0.8)
+
+    def send(self, chat_type: str, chat_id: int, segments: list[dict[str, Any]]) -> Message:
+        text = cq.plain_text(segments)
+        frame = self._active_frame()
+        editor = self._editor(frame)
+        direct_ok = self._fill_editor(editor, text)
+        self._submit(frame)
         me = User(user_id=self.store.self_id, nickname=self.store.nickname)
         msg = Message(
             message_id=self.store.next_id(),
@@ -323,6 +340,201 @@ class AtSpiAct(ActBackend):
         self.store.add_message(msg)
         self.store.counters["messages_out"] += 1
         return msg
+
+    # ------------------------------------------------------------- history
+    def _frames(self) -> list[Any]:
+        app = self._qq_app()
+        out = []
+        for i in range(app.get_child_count()):
+            try:
+                child = app.get_child_at_index(i)
+            except Exception:
+                continue
+            try:
+                role = child.get_role_name()
+            except Exception:
+                role = ""
+            if role in ("frame", "dialog") and child.get_child_count() > 0:
+                out.append(child)
+        return out
+
+    def _has_class(self, frame: Any, needle: str) -> bool:
+        return any(needle in self._class_of(n) for n in self._walk(frame))
+
+    def _history_frame(self) -> Any | None:
+        for frame in self._frames():
+            if self._has_class(frame, "record-search"):
+                return frame
+        return None
+
+    def open_history(self, timeout: float = 6.0) -> Any:
+        frame = self._active_frame()
+        buttons = [
+            n
+            for n in self._walk(frame)
+            if self._name(n) in ("聊天记录", "Message history") and self._role(n) == "button"
+        ]
+        if not buttons:
+            raise NotReady("找不到聊天记录按钮", 1400)
+        self._click(buttons[-1])
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            hist = self._history_frame()
+            if hist is not None:
+                return hist
+            time.sleep(0.25)
+        raise NotReady("聊天记录窗口未打开", 1400)
+
+    def search_history(self, text: str, frame: Any | None = None) -> list[Any]:
+        hist = frame or self._history_frame()
+        if hist is None:
+            raise NotReady("聊天记录窗口未打开", 1400)
+        search = self._find(
+            hist,
+            lambda n: "record-search" in self._class_of(n) or "search" in self._class_of(n),
+        )
+        if search is None:
+            raise NotReady("找不到历史搜索框", 1400)
+        self._click(search)
+        time.sleep(0.2)
+        self._xdotool("key", "--clearmodifiers", "ctrl+a")
+        self._xdotool("key", "--clearmodifiers", "Delete")
+        time.sleep(0.15)
+        self._xdotool("type", "--delay", "35", text)
+        time.sleep(1.2)
+        return self._history_candidates(hist, text)
+
+    @staticmethod
+    def search_query(text: str) -> str:
+        import re
+
+        runs = re.findall(r"[A-Za-z0-9\u4e00-\u9fff]{4,}", text)
+        if not runs:
+            runs = [text[:16]]
+        runs.sort(key=len, reverse=True)
+        query = runs[0][:24]
+        return query
+
+    def _history_candidates(self, hist: Any, text: str) -> list[Any]:
+        out = []
+        seen = set()
+        needle = text[:24]
+        hist_top = self._bounds(hist)[1]
+        for node in self._walk(hist):
+            if self._role(node) not in ("static", "text"):
+                continue
+            name = self._name(node)
+            if needle not in name:
+                continue
+            bx, by, _bw, _bh = self._bounds(node)
+            if by <= hist_top + 90:  # search box itself, not a result row
+                continue
+            key = (bx, by)
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(node)
+        out.sort(key=lambda n: self._bounds(n)[1])
+        return out
+
+    def jump_to(self, candidate: Any) -> Any:
+        hist = self._history_frame()
+        if hist is None:
+            raise NotReady("聊天记录窗口未打开", 1400)
+        self._click(candidate, button=3)
+        time.sleep(0.5)
+        item = self._find(
+            hist,
+            lambda n: self._role(n) == "menu item" and self._name(n) in ("定位到聊天", "Jump to chat"),
+        )
+        if item is None:
+            raise NotReady("历史菜单里没有「定位到聊天」", 1400)
+        self._click(item)
+        time.sleep(1.0)
+        return self._active_frame()
+
+    # -------------------------------------------------------------- locate
+    def _chat_name(self, chat_type: str, chat_id: int) -> str:
+        try:
+            if chat_type == "group":
+                group = self.store.groups.get(int(chat_id))
+                return getattr(group, "name", "") if group is not None else ""
+            friend = self.store.friends.get(int(chat_id))
+            if friend is not None:
+                return getattr(friend, "card", "") or getattr(friend, "nickname", "")
+        except Exception:
+            pass
+        return ""
+
+    def _history_candidates_for(self, text: str) -> tuple[Any, list[Any]]:
+        hist = self.open_history()
+        query = self.search_query(text)
+        candidates = self.search_history(query, hist)
+        return hist, candidates
+
+    def locate(self, message_id: int, index: int | None = None) -> tuple[Message, int]:
+        msg = self.store.get_message(int(message_id))
+        if msg is None:
+            raise ActError("message not found", 1404)
+        text = cq.plain_text(msg.segments).strip()
+        if not text:
+            raise NotReady("该消息没有可定位文本", 1400)
+        self.open_chat(msg.chat_type, msg.chat_id, self._chat_name(msg.chat_type, msg.chat_id))
+        hist, candidates = self._history_candidates_for(text)
+        if not candidates:
+            raise NotReady("历史记录里找不到该消息（可能超出搜索范围）", 1404)
+        order = [index] if index is not None else list(range(len(candidates)))
+        for i in order:
+            if i >= len(candidates):
+                continue
+            try:
+                frame = self.jump_to(candidates[i])
+            except NotReady:
+                continue
+            if self._find_text_node(frame, text) is not None:
+                return msg, i
+            if self._history_frame() is None:
+                hist, candidates = self._history_candidates_for(text)
+        raise NotReady("已尝试定位，但主窗口未显示该消息文本", 1404)
+
+    def reply_text(self, message_id: int, text: str) -> Message:
+        msg, _index = self.locate(message_id)
+        frame = self._active_frame()
+        node = self._find_text_node(frame, cq.plain_text(msg.segments).strip())
+        if node is None:
+            raise NotReady("主窗口找不到目标消息节点", 1404)
+        self._click(node, button=3)
+        time.sleep(0.5)
+        item = self._find(
+            frame,
+            lambda n: self._role(n) == "menu item" and self._name(n) in ("引用", "Reply", "Quote"),
+        )
+        if item is None:
+            raise NotReady("消息菜单里没有「引用」", 1400)
+        self._click(item)
+        time.sleep(0.4)
+        editor = self._editor(frame)
+        direct_ok = self._fill_editor(editor, text)
+        self._submit(frame)
+        me = User(user_id=self.store.self_id, nickname=self.store.nickname)
+        out = Message(
+            message_id=self.store.next_id(),
+            chat_type=msg.chat_type,
+            chat_id=msg.chat_id,
+            sender=me,
+            time=int(time.time()),
+            segments=[{"type": "text", "data": {"text": text}}],
+            raw_message=text,
+            seq=0,
+            is_self=True,
+            extra={"engine": "ui", "direct": direct_ok, "reply_to": message_id},
+        )
+        self.sent.append(
+            {"chat_type": msg.chat_type, "chat_id": msg.chat_id, "text": text, "direct": direct_ok, "reply_to": message_id, "ts": int(time.time())}
+        )
+        self.store.add_message(out)
+        self.store.counters["messages_out"] += 1
+        return out
 
     # --------------------------------------------------------------- recall
     def _find_text_node(self, frame: Any, text: str) -> Any:

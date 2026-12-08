@@ -23,3 +23,14 @@ curl -s -X POST http://127.0.0.1:6700/send_group_msg \
 ```json
 {"status":"ok","retcode":0,"data":{"message_id":7536080531457314816},"echo":1}
 ```
+
+## 回复（引用）消息
+
+`send_private_msg` / `send_group_msg` / `send_msg` 的 `message` 数组里带 `{"type":"reply","data":{"id":"<message_id>"}}` 段时，会走 `ActBackend.reply_text()`：在真实客户端里先定位原消息（历史窗口搜索 + 「定位到聊天」+ 文本校验），再右键「引用」发送，最后回读校验。Mock 后端同样支持（`extra.reply_to`，事件里会回显 reply 段）。
+
+```json
+{"action": "send_group_msg", "params": {"group_id": 123, "message": [
+  {"type": "reply", "data": {"id": "0"}},
+  {"type": "text", "data": {"text": "收到"}}
+]}}
+```

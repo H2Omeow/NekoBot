@@ -35,6 +35,24 @@ class StoreActionTests(unittest.TestCase):
         hist = REGISTRY.execute("get_group_msg_history", {"group_id": 1, "count": 2}, self.ctx)["messages"]
         self.assertEqual([m["raw_message"] for m in hist], ["m1", "m2"])
 
+    def test_reply_segment_dispatch(self):
+        target = REGISTRY.execute("send_group_msg", {"group_id": 10, "message": "原消息"}, self.ctx)
+        res = REGISTRY.execute(
+            "send_group_msg",
+            {
+                "group_id": 10,
+                "message": [
+                    {"type": "reply", "data": {"id": str(target["message_id"])}},
+                    {"type": "text", "data": {"text": "收到"}},
+                ],
+            },
+            self.ctx,
+        )
+        msg = REGISTRY.execute("get_msg", {"message_id": res["message_id"]}, self.ctx)
+        self.assertEqual(msg["message"][0]["type"], "reply")
+        self.assertEqual(msg["message"][0]["data"]["id"], str(target["message_id"]))
+        self.assertEqual(self.act.sent[-1]["reply_to"], target["message_id"])
+
     def test_unknown_action(self):
         with self.assertRaises(ActionError) as ctx:
             REGISTRY.execute("nope", {}, self.ctx)

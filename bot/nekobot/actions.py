@@ -69,6 +69,12 @@ def _message(params: dict, key: str = "message") -> list[dict[str, Any]]:
         raise ActionError(str(exc)) from exc
 
 
+def _plain(segments: list[dict]) -> str:
+    from . import cq
+
+    return cq.plain_text(segments)
+
+
 def _send(data: Message, ctx: ActionContext) -> dict[str, Any]:
     return {"message_id": data.message_id, "real_id": data.message_id}
 
@@ -221,8 +227,27 @@ class Registry:
     # --------------------------------------------------------------- sending
     def _send_common(self, ctx: ActionContext, chat_type: str, chat_id: int, p: dict) -> dict:
         segments = _message(p)
+        reply_to = None
+        rest = []
+        for seg in segments:
+            if seg.get("type") == "reply":
+                try:
+                    reply_to = int(seg.get("data", {}).get("id"))
+                except (TypeError, ValueError):
+                    raise ActionError("reply segment requires id")
+            else:
+                rest.append(seg)
         try:
-            msg = ctx.act.send(chat_type, chat_id, segments)
+            if reply_to is not None:
+                text = _plain(rest)
+                replier = getattr(ctx.act, "reply_text", None)
+                if replier is None:
+                    raise ActionError("current backend does not support reply", 1401)
+                msg = replier(reply_to, text)
+                if rest and _plain(rest) != text:
+                    pass
+            else:
+                msg = ctx.act.send(chat_type, chat_id, segments)
         except ActError as exc:
             raise ActionError(str(exc), exc.retcode) from exc
         return _send(msg, ctx)

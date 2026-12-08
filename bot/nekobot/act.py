@@ -33,6 +33,26 @@ class ActBackend(ABC):
         ...
 
     @abstractmethod
+    def reply_text(self, message_id: int, text: str) -> Message:
+        target = self.store.get_message(int(message_id))
+        if target is None:
+            raise ActError("message not found", 1404)
+        msg = Message(
+            message_id=self.store.next_id(),
+            chat_type=target.chat_type,
+            chat_id=target.chat_id,
+            sender=User(user_id=self.store.self_id, nickname=self.store.nickname),
+            time=int(__import__("time").time()),
+            segments=[{"type": "text", "data": {"text": text}}],
+            raw_message=text,
+            seq=0,
+            is_self=True,
+            extra={"engine": "mock", "reply_to": int(message_id)},
+        )
+        self.sent.append({"chat_type": msg.chat_type, "chat_id": msg.chat_id, "text": text, "reply_to": int(message_id)})
+        self.store.add_message(msg)
+        return msg
+
     def recall(self, message_id: int) -> bool:
         ...
 
@@ -83,6 +103,26 @@ class MockAct(ActBackend):
         self.store.counters["messages_out"] += 1
         if self.report_self:
             msg.event(self.store.self_id, self.post_format, sent=True)
+        return msg
+
+    def reply_text(self, message_id: int, text: str) -> Message:
+        target = self.store.get_message(int(message_id))
+        if target is None:
+            raise ActError("message not found", 1404)
+        msg = Message(
+            message_id=self.store.next_id(),
+            chat_type=target.chat_type,
+            chat_id=target.chat_id,
+            sender=User(user_id=self.store.self_id, nickname=self.store.nickname),
+            time=int(__import__("time").time()),
+            segments=[{"type": "text", "data": {"text": text}}],
+            raw_message=text,
+            seq=0,
+            is_self=True,
+            extra={"engine": "mock", "reply_to": int(message_id)},
+        )
+        self.sent.append({"chat_type": msg.chat_type, "chat_id": msg.chat_id, "text": text, "reply_to": int(message_id)})
+        self.store.add_message(msg)
         return msg
 
     def recall(self, message_id: int) -> bool:

@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.3.0 (2026-12-08)
+
+- `locate(message_id)`：QQ 历史窗口搜索 → 右键「定位到聊天」→ 主窗口文本校验，跨虚拟化/懒加载
+- `reply_text(message_id, text)`：定位后右键「引用」→ 输入 → 发送，真实 QQ 3.2.30 实测通过
+- OneBot v11 `reply` 段：send_* 消息数组带 reply 段自动走引用回复；事件与 CQ 码同步携带
+- `AtSpiAct.search_query()`：自动从消息文本提取可搜索片段（去括号/emoji）
+- 20 个 Python 单测；真实客户端端到端（定位→引用→撤回）验证
+
 ## v0.2.0 (2026-12-08)
 
 - 多协议适配器：OneBot v12（WS 事件 + HTTP actions）、Satori v1（Koishi WS/HTTP）、通用 Webhook（HMAC 签名 + 重试 + 事件过滤）
