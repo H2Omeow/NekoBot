@@ -235,11 +235,11 @@ class SatoriServer:
                     "proxy_urls": [],
                 },
             }
-            conn.sendall(encode_frame(0x1, json.dumps(ready, ensure_ascii=False).encode()))
             conn.settimeout(1.0)
             buf = bytearray(rest)
             with self.lock:
                 self.clients.add(conn)
+            conn.sendall(encode_frame(0x1, json.dumps(ready, ensure_ascii=False).encode()))
             while self._alive:
                 try:
                     chunk = conn.recv(4096)

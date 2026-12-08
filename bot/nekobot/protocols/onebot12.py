@@ -139,16 +139,16 @@ class Ob12WsServer:
             accept = __import__("base64").b64encode(
                 __import__("hashlib").sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()
             ).decode()
+            conn.settimeout(1.0)
+            buf = bytearray(rest)
+            with self.lock:
+                self.clients.add(conn)
             conn.sendall(
                 (
                     "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                     f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
                 ).encode()
             )
-            conn.settimeout(1.0)
-            buf = bytearray(rest)
-            with self.lock:
-                self.clients.add(conn)
             while self._alive:
                 try:
                     chunk = conn.recv(4096)

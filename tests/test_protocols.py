@@ -80,6 +80,22 @@ def ws_read(sock: WsConn, timeout: float = 5.0) -> dict:
         buf += chunk
 
 
+def ws_read_until(sock, predicate, timeout: float = 6.0):
+    deadline = time.time() + timeout
+    last = None
+    while time.time() < deadline:
+        try:
+            frame = ws_read(sock, timeout=0.4)
+        except Exception:
+            frame = None
+        if frame is not None:
+            last = frame
+            if predicate(frame):
+                return frame
+        time.sleep(0.02)
+    raise AssertionError(f"no matching frame (last={last!r})")
+
+
 def wait_until(fn, timeout: float = 5.0):
     deadline = time.time() + timeout
     last = None
@@ -133,7 +149,7 @@ class ProtocolTests(unittest.TestCase):
         sock = ws_connect(port, "/")
         try:
             self.bot.act.send("group", 741234567, [{"type": "text", "data": {"text": "ws v12"}}])
-            event = wait_until(lambda: self._try_read(sock))
+            event = ws_read_until(sock, lambda e: e.get("type") == "message")
             self.assertEqual(event["type"], "message")
             self.assertEqual(event["detail_type"], "group")
             self.assertEqual(event["group_id"], 741234567)
@@ -155,7 +171,9 @@ class ProtocolTests(unittest.TestCase):
             self.assertEqual(ready["op"], 3)
             self.assertIn("logins", ready["body"])
             self.bot.act.send("group", 741234567, [{"type": "text", "data": {"text": "hi satori"}}])
-            event = wait_until(lambda: self._try_read(sock))
+            event = ws_read_until(
+                sock, lambda e: e.get("op") == 0 and e.get("body", {}).get("type") == "message-created"
+            )
             self.assertEqual(event["op"], 0)
             self.assertEqual(event["body"]["type"], "message-created")
             self.assertIn("<text>hi satori</text>", event["body"]["argv"]["message"]["content"])
