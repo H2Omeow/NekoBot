@@ -12,7 +12,6 @@ use std::time::Duration;
 
 use serde_json::json;
 
-
 #[derive(Debug, Clone)]
 struct Args {
     db: PathBuf,
@@ -114,10 +113,19 @@ fn resolve_plain_db(args: &Args) -> Result<PathBuf, String> {
     let key = nekobot_crypto::read_key_file(key_file)?;
     let cache_dir = match &args.cache_dir {
         Some(d) => d.clone(),
-        None => args.db.parent().unwrap_or_else(|| std::path::Path::new(".")).to_path_buf(),
+        None => args
+            .db
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .to_path_buf(),
     };
-    std::fs::create_dir_all(&cache_dir).map_err(|e| format!("create {}: {e}", cache_dir.display()))?;
-    let stem = args.db.file_name().and_then(|s| s.to_str()).unwrap_or("nt_msg.db");
+    std::fs::create_dir_all(&cache_dir)
+        .map_err(|e| format!("create {}: {e}", cache_dir.display()))?;
+    let stem = args
+        .db
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("nt_msg.db");
     let plain = cache_dir.join(format!("{stem}.plain.db"));
     let src_meta = std::fs::metadata(&args.db).map_err(|e| format!("stat db: {e}"))?;
     let wal = args.db.with_extension("db-wal");
@@ -137,12 +145,22 @@ fn resolve_plain_db(args: &Args) -> Result<PathBuf, String> {
             wal_len,
             plain.display()
         );
-        let wal_opt = if wal_len > 0 { Some(wal.as_path()) } else { None };
-        let applied = nekobot_crypto::decrypt_db_with_wal(&args.db, wal_opt, &plain, &key, &mut |done, total| {
-            if total > 0 && (done == total || done % 20000 == 0) {
-                eprintln!("watcher: decrypted {done}/{total} pages");
-            }
-        })?;
+        let wal_opt = if wal_len > 0 {
+            Some(wal.as_path())
+        } else {
+            None
+        };
+        let applied = nekobot_crypto::decrypt_db_with_wal(
+            &args.db,
+            wal_opt,
+            &plain,
+            &key,
+            &mut |done, total| {
+                if total > 0 && (done == total || done % 20000 == 0) {
+                    eprintln!("watcher: decrypted {done}/{total} pages");
+                }
+            },
+        )?;
         eprintln!("watcher: decrypt ok, wal frames={}", applied.frames);
     } else {
         eprintln!("watcher: reuse decrypted cache {}", plain.display());
@@ -160,11 +178,9 @@ fn table_readable(conn: &rusqlite::Connection, table: &str) -> bool {
 }
 
 fn ensure_readable(db_path: &std::path::Path) -> Result<std::path::PathBuf, String> {
-    let conn = rusqlite::Connection::open_with_flags(
-        db_path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .map_err(|e| format!("open {}: {e}", db_path.display()))?;
+    let conn =
+        rusqlite::Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|e| format!("open {}: {e}", db_path.display()))?;
     let mut bad: Vec<&str> = Vec::new();
     for table in ["group_msg_table", "c2c_msg_table"] {
         if !table_readable(&conn, table) {

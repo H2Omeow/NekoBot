@@ -62,7 +62,10 @@ pub fn read_salt(db: &[u8]) -> Result<[u8; 16], String> {
 /// Decrypt one 4096-byte page. Returns the plaintext page of length `PAGE`.
 pub fn decrypt_page(page: &[u8], pgno: u32, keys: &Keys) -> Result<Vec<u8>, String> {
     if page.len() != PAGE {
-        return Err(format!("page {pgno}: expected {PAGE} bytes, got {}", page.len()));
+        return Err(format!(
+            "page {pgno}: expected {PAGE} bytes, got {}",
+            page.len()
+        ));
     }
     let header = if pgno == 1 { 16 } else { 0 };
 
@@ -72,13 +75,16 @@ pub fn decrypt_page(page: &[u8], pgno: u32, keys: &Keys) -> Result<Vec<u8>, Stri
     let expected = &page[IV_END..MAC_END];
     let got = mac.finalize().into_bytes();
     if got.as_slice() != expected {
-        return Err(format!("page {pgno}: HMAC mismatch (wrong key or corrupted page)"));
+        return Err(format!(
+            "page {pgno}: HMAC mismatch (wrong key or corrupted page)"
+        ));
     }
 
     let iv = &page[IV_END - 16..];
     let mut iv_arr = [0u8; 16];
     iv_arr.copy_from_slice(&iv[..16]);
-    let mut cipher = Aes256CbcDec::new_from_slices(&keys.enc, &iv_arr).map_err(|e| e.to_string())?;
+    let mut cipher =
+        Aes256CbcDec::new_from_slices(&keys.enc, &iv_arr).map_err(|e| e.to_string())?;
     let ct = &page[header..CIPHER_END];
     let mut out = vec![0u8; PAGE];
     if pgno == 1 {
@@ -108,7 +114,10 @@ pub fn looks_encrypted(path: &Path) -> bool {
 pub fn read_key_file(path: &Path) -> Result<Vec<u8>, String> {
     let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let trimmed = text.trim();
-    if let Some(hex) = trimmed.strip_prefix("x'").and_then(|s| s.strip_suffix('\'')) {
+    if let Some(hex) = trimmed
+        .strip_prefix("x'")
+        .and_then(|s| s.strip_suffix('\''))
+    {
         return hex_decode(hex);
     }
     let bytes = trimmed.as_bytes();
@@ -164,7 +173,8 @@ pub fn decrypt_db_with_wal(
     }
 
     let mut out = fs::File::create(dst).map_err(|e| format!("{}: {e}", dst.display()))?;
-    out.set_len((pages * PAGE) as u64).map_err(|e| e.to_string())?;
+    out.set_len((pages * PAGE) as u64)
+        .map_err(|e| e.to_string())?;
     let mut bad = 0u64;
     for i in 0..pages {
         let pgno = (i + 1) as u32;
@@ -177,7 +187,8 @@ pub fn decrypt_db_with_wal(
                 vec![0u8; PAGE]
             }
         };
-        out.seek(SeekFrom::Start((i * PAGE) as u64)).map_err(|e| e.to_string())?;
+        out.seek(SeekFrom::Start((i * PAGE) as u64))
+            .map_err(|e| e.to_string())?;
         out.write_all(&plain).map_err(|e| e.to_string())?;
         if i % 2048 == 0 {
             progress(i as u64, pages as u64);
@@ -190,11 +201,14 @@ pub fn decrypt_db_with_wal(
         eprintln!("nekobot-crypto: {bad} page(s) failed HMAC (left as zeros)");
     }
 
-    let mut applied = WalApplied { frames: 0, wal_offset: 0, bad_pages: bad };
+    let mut applied = WalApplied {
+        frames: 0,
+        wal_offset: 0,
+        bad_pages: bad,
+    };
     if let Some(path) = wal {
         if path.exists() {
-            let wal_bytes =
-                fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let wal_bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
             let (frames, wal_offset, committed_len) =
                 replay_wal_pages(&mut out, &wal_bytes, &keys)?;
             applied.frames = frames;
@@ -253,7 +267,9 @@ fn replay_wal_pages(
         let hdr = &wal[off..off + 24];
         let pgno = u32::from_be_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
         let db_size = u32::from_be_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]);
-        let fsalt = [hdr[8], hdr[9], hdr[10], hdr[11], hdr[12], hdr[13], hdr[14], hdr[15]];
+        let fsalt = [
+            hdr[8], hdr[9], hdr[10], hdr[11], hdr[12], hdr[13], hdr[14], hdr[15],
+        ];
         if fsalt != salt_bytes {
             break;
         }
@@ -311,7 +327,11 @@ pub fn replay_wal(plain: &fs::File, wal: &Path) -> Result<WalApplied, String> {
         .and_then(|mut f| f.read_to_end(&mut dat))
         .map_err(|e| format!("{}: {e}", wal.display()))?;
     if dat.len() < 32 {
-        return Ok(WalApplied { frames: 0, wal_offset: 0, bad_pages: 0 });
+        return Ok(WalApplied {
+            frames: 0,
+            wal_offset: 0,
+            bad_pages: 0,
+        });
     }
     let magic = u32::from_be_bytes([dat[0], dat[1], dat[2], dat[3]]);
     if magic != 0x377f0682 && magic != 0x377f0683 {
@@ -321,7 +341,9 @@ pub fn replay_wal(plain: &fs::File, wal: &Path) -> Result<WalApplied, String> {
     if page_size == 0 || page_size > 65536 {
         return Err("unsupported WAL page size".into());
     }
-    let salt_bytes = [dat[16], dat[17], dat[18], dat[19], dat[20], dat[21], dat[22], dat[23]];
+    let salt_bytes = [
+        dat[16], dat[17], dat[18], dat[19], dat[20], dat[21], dat[22], dat[23],
+    ];
     let stored_hdr_ck = (
         u32::from_be_bytes([dat[24], dat[25], dat[26], dat[27]]),
         u32::from_be_bytes([dat[28], dat[29], dat[30], dat[31]]),
@@ -344,7 +366,9 @@ pub fn replay_wal(plain: &fs::File, wal: &Path) -> Result<WalApplied, String> {
         let hdr = &dat[off..off + 24];
         let pgno = u32::from_be_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
         let db_size = u32::from_be_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]);
-        let fsalt = [hdr[8], hdr[9], hdr[10], hdr[11], hdr[12], hdr[13], hdr[14], hdr[15]];
+        let fsalt = [
+            hdr[8], hdr[9], hdr[10], hdr[11], hdr[12], hdr[13], hdr[14], hdr[15],
+        ];
         let page = &dat[off + 24..off + 24 + page_size];
         let want0 = u32::from_be_bytes([hdr[16], hdr[17], hdr[18], hdr[19]]);
         let want1 = u32::from_be_bytes([hdr[20], hdr[21], hdr[22], hdr[23]]);
@@ -374,7 +398,11 @@ pub fn replay_wal(plain: &fs::File, wal: &Path) -> Result<WalApplied, String> {
     if committed_len > 0 {
         plain.set_len(committed_len).map_err(|e| e.to_string())?;
     }
-    Ok(WalApplied { frames, wal_offset: off as u64, bad_pages: 0 })
+    Ok(WalApplied {
+        frames,
+        wal_offset: off as u64,
+        bad_pages: 0,
+    })
 }
 
 #[cfg(test)]
@@ -388,7 +416,12 @@ mod tests {
         let mut page = vec![0u8; PAGE];
         let mut cipher = cbc::Encryptor::<Aes256>::new_from_slices(&keys.enc, iv).unwrap();
         let mut buf = plain[header..CIPHER_END].to_vec();
-        cipher.encrypt_padded_mut::<cbc::cipher::block_padding::NoPadding>(&mut buf, CIPHER_END - header).unwrap();
+        cipher
+            .encrypt_padded_mut::<cbc::cipher::block_padding::NoPadding>(
+                &mut buf,
+                CIPHER_END - header,
+            )
+            .unwrap();
         page[header..CIPHER_END].copy_from_slice(&buf);
         page[IV_END - 16..IV_END].copy_from_slice(iv);
         let mut mac = HmacSha1::new_from_slice(&keys.mac).unwrap();
@@ -477,7 +510,8 @@ mod tests {
         fs::write(&src, &db).unwrap();
         fs::write(&walp, &wal).unwrap();
         let mut progress = |_, _| {};
-        let r = decrypt_db_with_wal(&src, Some(&walp), &dst, b"0123456789abcdef", &mut progress).unwrap();
+        let r = decrypt_db_with_wal(&src, Some(&walp), &dst, b"0123456789abcdef", &mut progress)
+            .unwrap();
         assert_eq!(r.frames, 2);
         let out = fs::read(&dst).unwrap();
         assert_eq!(out.len(), 4 * PAGE);
@@ -512,7 +546,6 @@ mod tests {
         fs::remove_dir_all(&dir).ok();
     }
 }
-
 
 /// Best-effort SIGSTOP of the running QQ client so the .db/.db-wal pair we read
 /// is consistent. Dropped (SIGCONT) on scope exit.
