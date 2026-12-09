@@ -320,8 +320,29 @@ class Registry:
         segments: list[dict] = [{"type": "forward", "data": {"content": nodes, "id": str(ctx.store.next_id())}}]
         chat_type = "group" if "group_id" in p else "private"
         chat_id = _int(p, "group_id" if chat_type == "group" else "user_id")
+        forwarder = getattr(ctx.act, "send_forward", None)
         try:
-            msg = ctx.act.send(chat_type, chat_id, segments)
+            if forwarder is not None:
+                import time as _time
+
+                count = forwarder(chat_type, chat_id, nodes)
+                me = User(user_id=ctx.store.self_id, nickname=ctx.store.nickname)
+                msg = Message(
+                    message_id=ctx.store.next_id(),
+                    chat_type=chat_type,
+                    chat_id=chat_id,
+                    sender=me,
+                    time=int(_time.time()),
+                    segments=segments,
+                    raw_message=cq.to_cq(segments),
+                    seq=0,
+                    is_self=True,
+                    extra={"engine": "ui", "forward_nodes": count},
+                )
+                ctx.store.add_message(msg)
+                ctx.store.counters["messages_out"] += 1
+            else:
+                msg = ctx.act.send(chat_type, chat_id, segments)
         except ActError as exc:
             raise ActionError(str(exc), exc.retcode) from exc
         return _send(msg, ctx)

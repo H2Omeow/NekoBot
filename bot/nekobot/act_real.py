@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import tempfile
 import time
 from typing import Any, Iterable
 
@@ -16,6 +17,12 @@ from . import cq
 from .act import ActBackend, ActError
 from .models import Group, Member, Message, User
 from .store import Store
+
+
+def _tempdir() -> str:
+    path = os.path.join(tempfile.gettempdir(), "nekobot-ui")
+    os.makedirs(path, exist_ok=True)
+    return path
 
 try:  # AT-SPI is optional at import time (CI / headless)
     import gi
@@ -66,13 +73,34 @@ class AtSpiAct(ActBackend):
         return [desktop.get_child_at_index(i) for i in range(desktop.get_child_count())]
 
     def _qq_app(self) -> Any:
+        best = None
+        best_frames = -1
         for app in self._desktop_apps():
             try:
                 name = app.get_name() or ""
             except Exception:
                 continue
-            if "QQ" in name.upper():
-                return app
+            if "QQ" not in name.upper():
+                continue
+            frames = 0
+            try:
+                for i in range(app.get_child_count()):
+                    try:
+                        child = app.get_child_at_index(i)
+                    except Exception:
+                        continue
+                    try:
+                        role = child.get_role_name()
+                    except Exception:
+                        role = ""
+                    if role in ("frame", "dialog") and child.get_child_count() > 0:
+                        frames += 1
+            except Exception:
+                frames = 0
+            if frames > best_frames:
+                best, best_frames = app, frames
+        if best is not None and best_frames > 0:
+            return best
         raise NotReady("未找到 QQ 应用：请确认 QQ 正在运行且已加 --force-renderer-accessibility", 1400)
 
     def _active_frame(self) -> Any:
@@ -238,6 +266,10 @@ class AtSpiAct(ActBackend):
             except Exception:
                 continue
         if not candidates:
+            for node in self._walk(self._qq_app()):
+                cls = self._class_of(node)
+                if "ExEditor" in cls or ("qq-msg-editor" in cls and "root" not in cls):
+                    return node
             raise NotReady("找不到输入框", 1400)
         candidates.sort(key=lambda item: item[0])
         return candidates[-1][1]
@@ -487,17 +519,322 @@ class AtSpiAct(ActBackend):
         self._xdotool("key", "--clearmodifiers", "ctrl+v")
         time.sleep(1.0)
 
+    def _file_path(self, seg: dict[str, Any]) -> str | None:
+        import base64 as _b64
+        import hashlib as _h
+
+        data = seg.get("data") or {}
+        file = str(data.get("file") or "")
+        if file.startswith("file://"):
+            return file[len("file://"):]
+        if file.startswith("base64://"):
+            raw = _b64.b64decode(file[len("base64://"):])
+            path = os.path.join(_tempdir(), f"nekobot-file-{_h.sha256(raw).hexdigest()[:16]}")
+            with open(path, "wb") as fh:
+                fh.write(raw)
+            return path
+        if file.startswith("data:"):
+            sep = file.find(",")
+            if sep > 0:
+                raw = _b64.b64decode(file[sep + 1:])
+                path = os.path.join(_tempdir(), f"nekobot-file-{_h.sha256(raw).hexdigest()[:16]}")
+                with open(path, "wb") as fh:
+                    fh.write(raw)
+                return path
+        path = file or str(data.get("path") or "")
+        if path.startswith("/") and os.path.isfile(path):
+            return path
+        return None
+
+    def _send_file(self, frame: Any, editor: Any, path: str) -> None:
+        xclip = shutil.which("xclip") or "/tmp/xclip-pkg/root/usr/bin/xclip"
+        if not os.path.exists(xclip):
+            raise NotReady("缺少 xclip（无法粘贴文件）", 1400)
+        uri = "file://" + os.path.abspath(path)
+        uri_file = os.path.join(_tempdir(), f"nekobot-uri-{os.getpid()}.txt")
+        with open(uri_file, "w", encoding="utf-8") as fh:
+            fh.write(uri + "\r\n")
+        old = getattr(self, "_clipboard_proc", None)
+        if old is not None:
+            try:
+                old.terminate()
+            except Exception:
+                pass
+        self._clipboard_proc = subprocess.Popen(  # noqa: S603
+            [xclip, "-selection", "clipboard", "-t", "text/uri-list", "-i", uri_file, "-loops", "0"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=self._env(),
+        )
+        time.sleep(0.3)
+        self._click(editor)
+        self._focus_editor(editor)
+        self._xdotool("key", "--clearmodifiers", "ctrl+a")
+        self._xdotool("key", "--clearmodifiers", "Delete")
+        self._xdotool("key", "--clearmodifiers", "ctrl+v")
+        import re as _re
+
+        deadline = time.time() + 5.0
+        button = None
+        pattern = _re.compile(r"^发送\(\d+\)$")
+        while time.time() < deadline and button is None:
+            for fr in self._frames():
+                candidates = [fr, *list(self._walk(fr))]
+                for node in candidates:
+                    try:
+                        role = self._role(node)
+                        name = self._name(node)
+                    except Exception:
+                        continue
+                    if role in ("push button", "button") and isinstance(name, str) and pattern.match(name):
+                        button = node
+                        break
+                if button is not None:
+                    break
+            if button is None:
+                time.sleep(0.2)
+        if button is None:
+            raise NotReady("文件发送确认窗口未出现", 1400)
+        self._click(button)
+        time.sleep(1.0)
+
+    # ------------------------------------------------------------ merge forward
+    def _menu_click(self, frame: Any, *names: str) -> bool:
+        for name in names:
+            item = self._find(
+                frame,
+                lambda n: self._role(n) == "menu item" and self._name(n) == name,
+            )
+            if item is not None:
+                self._click(item)
+                return True
+        return False
+
+    def _last_text_node(self, frame: Any, text: str) -> Any:
+        node = self._find_text_node(frame, text.strip())
+        if node is None:
+            raise NotReady("合并转发：找不到刚发送的消息节点", 1400)
+        return node
+
+    def _screen_circle_x(self, frame: Any) -> int:
+        fx, _fy, _fw, _fh = self._bounds(frame)
+        return fx + 401
+
+    def _select_row_at(self, x: int, y: int) -> None:
+        self._xdotool("mousemove", str(x), str(y))
+        time.sleep(0.08)
+        self._xdotool("click", "1")
+        time.sleep(0.18)
+
+    def _find_dialog(self, title_hint: str = "") -> Any:
+        for fr in self._frames():
+            name = ""
+            try:
+                name = fr.get_name() or ""
+            except Exception:
+                pass
+            if name == "QQ" or (title_hint and name == title_hint):
+                continue
+            for node in self._walk(fr):
+                if "search" in self._class_of(node) and self._role(node) in ("entry", "text", "paragraph"):
+                    return fr
+        return None
+
+    def _forward_pick_in_app(self, target: str) -> bool:
+        app = self._qq_app()
+        search = None
+        for node in self._walk(app):
+            cls = self._class_of(node)
+            if "search" in cls and self._role(node) in ("entry", "text", "paragraph"):
+                x, y, w, h = self._bounds(node)
+                if w > 60 and h > 10:
+                    search = node
+                    break
+        if search is None:
+            return False
+        self._click(search)
+        self._xdotool("key", "--clearmodifiers", "ctrl+a")
+        self._xdotool("key", "--clearmodifiers", "Delete")
+        self._xdotool("type", "--delay", "80", target)
+        time.sleep(1.8)
+        picked = False
+        for node in self._walk(app):
+            name = self._name(node)
+            if target in name and self._role(node) in ("label", "static", "list item", "radio button", "check box"):
+                self._click(node)
+                time.sleep(0.7)
+                picked = True
+                break
+        if not picked:
+            for node in self._walk(app):
+                if target in self._name(node):
+                    self._click(node)
+                    time.sleep(0.7)
+                    picked = True
+                    break
+        if not picked:
+            return False
+        for node in self._walk(app):
+            if self._role(node) in ("push button", "button") and self._name(node) == "确定":
+                self._click(node)
+                time.sleep(1.6)
+                return True
+        return False
+
+    def _dialog_search_and_pick(self, target: str) -> bool:
+        dlgs = [fr for fr in self._frames() if (fr.get_name() or "") not in ("QQ",)]
+        for dlg in dlgs:
+            search = None
+            for node in self._walk(dlg):
+                cls = self._class_of(node)
+                role = self._role(node)
+                if ("search" in cls or "input" in cls) and role in (
+                    "entry",
+                    "text",
+                    "paragraph",
+                    "editable text",
+                ):
+                    search = node
+                    break
+            if search is None:
+                continue
+            self._click(search)
+            self._xdotool("key", "--clearmodifiers", "ctrl+a")
+            self._xdotool("key", "--clearmodifiers", "Delete")
+            self._xdotool("type", "--delay", "80", target)
+            time.sleep(1.6)
+            # click the first result row whose text contains target
+            picked = False
+            for node in self._walk(dlg):
+                name = self._name(node)
+                if target in name and self._role(node) in ("label", "static", "list item", "radio button", "check box"):
+                    self._click(node)
+                    time.sleep(0.6)
+                    picked = True
+                    break
+            if not picked:
+                for node in self._walk(dlg):
+                    if target in self._name(node):
+                        self._click(node)
+                        time.sleep(0.6)
+                        picked = True
+                        break
+            if picked:
+                confirm = self._find(
+                    dlg, lambda n: self._role(n) in ("push button", "button") and self._name(n) == "确定"
+                )
+                if confirm is not None:
+                    self._click(confirm)
+                    time.sleep(1.6)
+                    return True
+        return False
+
+    def send_forward(self, chat_type: str, chat_id: int, nodes: list[dict[str, Any]]) -> int:
+        """Create a native QQ merged-forward card from synthetic nodes (max 20)."""
+        texts: list[str] = []
+        for node in nodes[:20]:
+            nd = (node.get("data") if isinstance(node, dict) else None) or {}
+            content = nd.get("content") or nd.get("message") or ""
+            piece = self._segments_text(content) if isinstance(content, list) else str(content)
+            if piece:
+                texts.append(piece)
+        if not texts:
+            raise ActError("合并转发内容为空", 1400)
+        try:
+            self._ensure_chat(chat_type, chat_id)
+        except Exception:
+            pass
+        sent_nodes = []
+        for text in texts:
+            last_error = None
+            for _attempt in range(3):
+                try:
+                    frame = self._active_frame()
+                    editor = self._editor(frame)
+                    self._fill_editor(editor, text)
+                    self._submit(frame)
+                    last_error = None
+                    break
+                except Exception as exc:  # retry after focus hiccup
+                    last_error = exc
+                    time.sleep(0.7)
+            if last_error is not None:
+                raise NotReady(f"合并转发：发送暂存消息失败（{last_error}）", 1400)
+            time.sleep(0.5)
+            sent_nodes.append(text)
+        frame = self._active_frame()
+        # right click last message -> 多选
+        last = self._last_text_node(frame, sent_nodes[-1])
+        self._click(last, button=3)
+        time.sleep(0.5)
+        if not self._menu_click(frame, "多选", "Multi-select", "Select"):
+            self._xdotool("key", "--clearmodifiers", "Escape")
+            raise NotReady("合并转发：右键菜单没有「多选」", 1400)
+        time.sleep(0.9)
+        frame = self._active_frame()
+        cx = self._screen_circle_x(frame)
+        for text in sent_nodes:
+            frame = self._active_frame()
+            node = self._find_text_node(frame, text.strip())
+            if node is None:
+                time.sleep(0.4)
+                frame = self._active_frame()
+                node = self._find_text_node(frame, text.strip())
+            if node is None:
+                continue
+            x, y, w, h = self._bounds(node)
+            self._select_row_at(cx, y + h // 2)
+            time.sleep(0.25)
+        # toolbar 合并转发
+        button = None
+        for node in self._walk(frame):
+            if self._role(node) in ("push button", "button") and self._name(node) == "合并转发":
+                button = node
+                break
+        if button is None:
+            for node in self._walk(frame):
+                if self._name(node) == "合并转发":
+                    button = node
+                    break
+        if button is None:
+            raise NotReady("合并转发：找不到工具栏按钮", 1400)
+        self._click(button)
+        time.sleep(1.8)
+        if not self._forward_pick_in_app(str(chat_id)):
+            if not self._dialog_search_and_pick(str(chat_id)):
+                raise NotReady("合并转发：目标选择对话框未完成", 1400)
+        time.sleep(1.2)
+        return len(texts)
+
+    def _ensure_chat(self, chat_type: str, chat_id: int) -> None:
+        frame = self._active_frame()
+        try:
+            editor = self._editor(frame)
+            x, y, w, h = self._bounds(editor)
+            if w > 40 and h > 10:
+                return
+        except Exception:
+            pass
+        self.open_chat(chat_type, chat_id, name="")
+        time.sleep(1.0)
+
     def send(self, chat_type: str, chat_id: int, segments: list[dict[str, Any]]) -> Message:
         text = self._segments_text(segments)
+        self._ensure_chat(chat_type, chat_id)
         frame = self._active_frame()
         editor = self._editor(frame)
         image_raw = None
+        file_path = None
         for seg in segments or []:
-            if seg.get("type") == "image":
+            if seg.get("type") == "file":
+                file_path = self._file_path(seg)
+            elif seg.get("type") == "image" and image_raw is None:
                 image_raw = self._image_bytes(seg)
-                if image_raw:
-                    break
-        if image_raw:
+        if file_path:
+            self._send_file(frame, editor, file_path)
+            direct_ok = False
+        elif image_raw:
             self._send_image(frame, editor, image_raw)
             direct_ok = False
         else:
