@@ -5,6 +5,8 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
+import logging
 import socket
 import struct
 import threading
@@ -14,22 +16,28 @@ from urllib.parse import parse_qs, urlparse
 
 from .actions import REGISTRY, ActionContext, ActionError
 
+log = logging.getLogger("nekobot.ws")
+
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 
 # --------------------------------------------------------------------- codec
-def encode_frame(opcode: int, payload: bytes) -> bytes:
+def encode_frame(opcode: int, payload: bytes, mask: bool = False) -> bytes:
     head = bytearray([0x80 | opcode])
     n = len(payload)
+    flag = 0x80 if mask else 0
     if n < 126:
-        head.append(n)
+        head.append(flag | n)
     elif n < 65536:
-        head.append(126)
+        head.append(flag | 126)
         head += struct.pack("!H", n)
     else:
-        head.append(127)
+        head.append(flag | 127)
         head += struct.pack("!Q", n)
-    return bytes(head) + payload
+    if not mask:
+        return bytes(head) + payload
+    key = os.urandom(4)
+    return bytes(head) + key + bytes(b ^ key[i % 4] for i, b in enumerate(payload))
 
 
 def decode_frames(buffer: bytearray, require_mask: bool = False) -> tuple[list[tuple[int, bytes]], bytearray]:
@@ -312,11 +320,19 @@ class OneBotWsServer:
 class ReverseWsClient:
     """Connects out to a OneBot reverse-WS endpoint and pushes events."""
 
-    def __init__(self, url: str, token: str, bus, ctx: ActionContext) -> None:
+    def __init__(
+        self,
+        url: str,
+        token: str,
+        bus,
+        ctx: ActionContext,
+        private_whitelist: list[int] | None = None,
+    ) -> None:
         self.url = url
         self.token = token
         self.bus = bus
         self.ctx = ctx
+        self.private_whitelist = {int(x) for x in (private_whitelist or [])}
         self.stop_event = threading.Event()
         self.thread: threading.Thread | None = None
         self.sock: socket.socket | None = None
@@ -341,7 +357,7 @@ class ReverseWsClient:
         while not self.stop_event.is_set():
             try:
                 sock = socket.create_connection((host, port), timeout=5)
-                key = base64.b64encode(hashlib.sha1(str(time.time()).encode()).digest()).decode()
+                key = base64.b64encode(os.urandom(16)).decode()
                 headers = [
                     f"GET {path} HTTP/1.1",
                     f"Host: {host}:{port}",
@@ -350,6 +366,8 @@ class ReverseWsClient:
                     f"Sec-WebSocket-Key: {key}",
                     "Sec-WebSocket-Version: 13",
                 ]
+                headers.append(f"X-Self-ID: {self.ctx.store.self_id}")
+                headers.append("X-Client-Role: Universal")
                 if self.token:
                     headers.append(f"Authorization: Bearer {self.token}")
                 sock.sendall(("\r\n".join(headers) + "\r\n\r\n").encode())
@@ -363,11 +381,21 @@ class ReverseWsClient:
                 if b"101" not in head.split(b"\r\n")[0]:
                     raise ConnectionError("handshake rejected")
                 self.sock = sock
+                lifecycle = {
+                    "post_type": "meta_event",
+                    "meta_event_type": "lifecycle",
+                    "sub_type": "connect",
+                    "self_id": self.ctx.store.self_id,
+                    "time": int(time.time()),
+                }
+                sock.sendall(encode_frame(0x1, json.dumps(lifecycle, ensure_ascii=False).encode(), mask=True))
                 buf = bytearray(rest)
                 queue_lock = threading.Lock()
                 pending: list[dict] = []
 
                 def push(event: dict) -> None:
+                    if not self._allowed(event):
+                        return
                     with queue_lock:
                         pending.append(event)
 
@@ -378,7 +406,7 @@ class ReverseWsClient:
                         with queue_lock:
                             events, pending[:] = pending[:50], pending[50:]
                         for ev in events:
-                            sock.sendall(encode_frame(0x1, json.dumps(ev, ensure_ascii=False).encode()))
+                            sock.sendall(encode_frame(0x1, json.dumps(ev, ensure_ascii=False).encode(), mask=True))
                         try:
                             chunk = sock.recv(65536)
                         except socket.timeout:
@@ -399,21 +427,65 @@ class ReverseWsClient:
                     except OSError:
                         pass
                     self.sock = None
-            except (OSError, ConnectionError):
+            except (OSError, ConnectionError) as exc:
+                log.debug("reverse ws %s: %s; retry in 3s", self.url, exc)
                 time.sleep(3)
+            except Exception:
+                log.exception("reverse ws %s: unexpected error", self.url)
+                time.sleep(3)
+
+    def _allowed(self, event: dict) -> bool:
+        if not self.private_whitelist:
+            return True
+        if event.get("post_type") == "meta_event":
+            return True
+        if event.get("post_type") not in ("message", "message_sent"):
+            return False
+        if event.get("message_type") != "private":
+            return False
+        try:
+            return int(event.get("user_id") or 0) in self.private_whitelist
+        except (TypeError, ValueError):
+            return False
+
+    def _guard(self, action: str, params: dict) -> None:
+        if not self.private_whitelist:
+            return
+        if action.startswith("set_group") or action in (
+            "send_group_msg",
+            "send_group_forward_msg",
+            "upload_group_file",
+            "set_essence_msg",
+            "delete_essence_msg",
+        ):
+            raise ActionError("restricted by private whitelist: group actions disabled", 1403)
+        if action == "send_private_msg":
+            uid = int(params.get("user_id") or 0)
+            if uid not in self.private_whitelist:
+                raise ActionError(f"restricted by private whitelist: user {uid}", 1403)
+        if action == "send_msg" and str(params.get("message_type") or "") == "group":
+            raise ActionError("restricted by private whitelist: group actions disabled", 1403)
+        if action in ("send_forward_msg",) and "group_id" in params:
+            raise ActionError("restricted by private whitelist: group actions disabled", 1403)
 
     def _handle(self, payload: bytes, sock: socket.socket) -> None:
         echo = None
         try:
             obj = json.loads(payload.decode())
             echo = obj.get("echo")
-            data = REGISTRY.execute(str(obj.get("action")), obj.get("params") or {}, self.ctx)
+            action = str(obj.get("action"))
+            params = obj.get("params") or {}
+            log.info("reverse ws action %s", action)
+            self._guard(action, params)
+            data = REGISTRY.execute(action, params, self.ctx)
             reply = {"status": "ok", "retcode": 0, "data": data, "echo": echo}
         except ActionError as exc:
             reply = {"status": "failed", "retcode": exc.retcode, "data": None, "echo": echo, "message": str(exc)}
         except Exception as exc:
             reply = {"status": "failed", "retcode": 1400, "data": None, "echo": echo, "message": str(exc)}
+        if reply.get("status") != "ok":
+            log.warning("reverse ws reply error: %s (action=%s)", reply.get("message"), locals().get("action"))
         try:
-            sock.sendall(encode_frame(0x1, json.dumps(reply, ensure_ascii=False).encode()))
+            sock.sendall(encode_frame(0x1, json.dumps(reply, ensure_ascii=False).encode(), mask=True))
         except OSError:
             pass

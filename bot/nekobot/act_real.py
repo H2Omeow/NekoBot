@@ -265,7 +265,23 @@ class AtSpiAct(ActBackend):
                 stderr=subprocess.DEVNULL,
                 env=self._env(),
             )
-            time.sleep(0.15)
+            deadline = time.time() + 1.5
+            while time.time() < deadline:
+                try:
+                    got = subprocess.run(  # noqa: S603
+                        [xclip, "-o", "-selection", "clipboard"],
+                        capture_output=True,
+                        timeout=1,
+                        env=self._env(),
+                        text=True,
+                    ).stdout
+                except Exception:
+                    got = None
+                if got == text:
+                    break
+                time.sleep(0.05)
+            else:
+                raise NotReady("剪贴板设置失败（xclip 未取得所有权）", 1400)
         finally:
             try:
                 os.unlink(path)
@@ -273,6 +289,23 @@ class AtSpiAct(ActBackend):
                 pass
 
     def _editor_text(self, editor: Any) -> str:
+        parts: list[str] = []
+        for node in [*list(self._walk(editor))]:
+            try:
+                role = node.get_role_name()
+            except Exception:
+                role = ""
+            if role not in ("paragraph", "static"):
+                continue
+            try:
+                text = str(Atspi.Text.get_text(node, 0, -1) or "")
+            except Exception:
+                continue
+            text = text.replace("\ufffc", "").strip()
+            if text and (not parts or parts[-1] != text):
+                parts.append(text)
+        if parts:
+            return "\n".join(parts)
         best = ""
         for node in [editor, *list(self._walk(editor))]:
             try:
@@ -284,8 +317,25 @@ class AtSpiAct(ActBackend):
                 best = text
         return best
 
+    def _focus_editor(self, editor: Any) -> None:
+        try:
+            comp = editor.get_component()
+            comp.grab_focus()
+        except Exception:
+            pass
+        time.sleep(0.1)
+        try:
+            comp = editor.get_component()
+            ext = comp.get_extents(Atspi.CoordType.SCREEN)
+            x, y = ext.x + ext.width // 2, ext.y + ext.height // 2
+            self._xdotool("mousemove", str(x), str(y), "click", "1")
+        except Exception:
+            pass
+        time.sleep(0.15)
+
     def _fill_editor(self, editor: Any, text: str) -> bool:
         self._click(editor)
+        self._focus_editor(editor)
         self._xdotool("key", "--clearmodifiers", "ctrl+a")
         self._xdotool("key", "--clearmodifiers", "Delete")
         direct_ok = False
@@ -296,12 +346,26 @@ class AtSpiAct(ActBackend):
                 direct_ok = self._editor_text(editor).strip() == text.strip()
             except Exception:
                 direct_ok = False
-        if not direct_ok:
+        def _paste() -> None:
             self._set_clipboard(text)
             self._xdotool("key", "--clearmodifiers", "ctrl+v")
-        time.sleep(0.25)
-        if self._editor_text(editor).strip() != text.strip():
-            raise ActError("输入框内容校验失败，已中止发送", 1400)
+            time.sleep(0.35)
+
+        if not direct_ok:
+            _paste()
+        def _norm(v: str) -> str:
+            return " ".join(v.replace("\r", " ").replace("\n", " ").split())
+
+        got = self._editor_text(editor)
+        if _norm(got) != _norm(text):
+            time.sleep(0.4)
+            _paste()
+            got = self._editor_text(editor)
+        if _norm(got) != _norm(text):
+            raise ActError(
+                f"输入框内容校验失败（期望 {len(text)}，实际 {len(got)}）：tail={got[-30:]!r} next={text[70:110]!r}",
+                1400,
+            )
         return direct_ok
 
     def _submit(self, frame: Any) -> None:
@@ -317,11 +381,127 @@ class AtSpiAct(ActBackend):
             self._xdotool("key", "--clearmodifiers", "Return")
         time.sleep(0.8)
 
+    def _segments_text(self, segments: list[dict[str, Any]]) -> str:
+        """Flatten segments into plain text; expand forward nodes and image placeholders."""
+        out: list[str] = []
+        for seg in segments or []:
+            typ = str(seg.get("type") or "")
+            data = seg.get("data") or {}
+            if typ == "text":
+                out.append(str(data.get("text") or ""))
+            elif typ == "at":
+                qq = str(data.get("qq") or "")
+                out.append("@全体成员" if qq == "all" else f"@{qq}")
+            elif typ == "face":
+                out.append(str(data.get("raw", {}).get("faceText") or "[表情]"))
+            elif typ in ("image", "record", "video", "file"):
+                out.append({"image": "[图片]", "record": "[语音]", "video": "[视频]", "file": "[文件]"}[typ])
+            elif typ == "reply":
+                continue
+            elif typ == "forward":
+                nodes = data.get("content") if isinstance(data, dict) else []
+                for node in nodes or []:
+                    nd = (node.get("data") if isinstance(node, dict) else None) or {}
+                    name = str((nd or {}).get("nickname") or (nd or {}).get("name") or "")
+                    content = (nd or {}).get("content") or (nd or {}).get("message") or ""
+                    piece = self._segments_text(content) if isinstance(content, list) else str(content)
+                    out.append(f"{name}: {piece}" if name else piece)
+            elif typ == "node":
+                nodes = data if isinstance(data, list) else [data]
+                for node in nodes:
+                    nd = node.get("data") if isinstance(node, dict) else None
+                    nd = nd or node if isinstance(node, dict) else {}
+                    name = str((nd or {}).get("nickname") or (nd or {}).get("name") or "")
+                    content = (nd or {}).get("content") or (nd or {}).get("message") or ""
+                    if isinstance(content, list):
+                        piece = self._segments_text(content)
+                    else:
+                        piece = str(content)
+                    out.append(f"{name}: {piece}" if name else piece)
+            else:
+                txt = data.get("text")
+                if txt:
+                    out.append(str(txt))
+        text = " ".join(x.replace("\r", " ").replace("\n", " ") for x in out if x)
+        if len(text) > 4000:
+            text = text[:4000] + "\n…（已截断）"
+        return text
+
+    def _image_bytes(self, seg: dict[str, Any]) -> bytes | None:
+        import base64 as _b64
+
+        data = seg.get("data") or {}
+        file = str(data.get("file") or "")
+        if file.startswith("base64://"):
+            try:
+                return _b64.b64decode(file[len("base64://"):])
+            except Exception:
+                return None
+        if file.startswith("data:") and "," in file:
+            try:
+                return _b64.b64decode(file.split(",", 1)[1])
+            except Exception:
+                return None
+        if file.startswith("file://"):
+            path = file[len("file://"):]
+        elif os.path.isabs(file) and os.path.exists(file):
+            path = file
+        else:
+            path = str(data.get("path") or "")
+        try:
+            if path and os.path.isfile(path):
+                with open(path, "rb") as fh:
+                    return fh.read()
+        except OSError:
+            return None
+        return None
+
+    def _send_image(self, frame: Any, editor: Any, raw: bytes) -> None:
+        import hashlib as _h
+        import tempfile as _tf
+
+        xclip = shutil.which("xclip") or "/tmp/xclip-pkg/root/usr/bin/xclip"
+        if not os.path.exists(xclip):
+            raise NotReady("缺少 xclip（无法粘贴图片）", 1400)
+        digest = _h.sha256(raw).hexdigest()[:16]
+        path = os.path.join(_tf.gettempdir(), f"nekobot-img-{digest}.png")
+        with open(path, "wb") as fh:
+            fh.write(raw)
+        old = getattr(self, "_clipboard_proc", None)
+        if old is not None:
+            try:
+                old.terminate()
+            except Exception:
+                pass
+        self._clipboard_proc = subprocess.Popen(  # noqa: S603
+            [xclip, "-selection", "clipboard", "-t", "image/png", "-i", path, "-loops", "0"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=self._env(),
+        )
+        time.sleep(0.25)
+        self._click(editor)
+        self._xdotool("key", "--clearmodifiers", "ctrl+a")
+        self._xdotool("key", "--clearmodifiers", "Delete")
+        self._xdotool("key", "--clearmodifiers", "ctrl+v")
+        time.sleep(1.0)
+
     def send(self, chat_type: str, chat_id: int, segments: list[dict[str, Any]]) -> Message:
-        text = cq.plain_text(segments)
+        text = self._segments_text(segments)
         frame = self._active_frame()
         editor = self._editor(frame)
-        direct_ok = self._fill_editor(editor, text)
+        image_raw = None
+        for seg in segments or []:
+            if seg.get("type") == "image":
+                image_raw = self._image_bytes(seg)
+                if image_raw:
+                    break
+        if image_raw:
+            self._send_image(frame, editor, image_raw)
+            direct_ok = False
+        else:
+            direct_ok = self._fill_editor(editor, text)
         self._submit(frame)
         me = User(user_id=self.store.self_id, nickname=self.store.nickname)
         msg = Message(

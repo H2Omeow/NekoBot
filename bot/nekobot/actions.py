@@ -243,7 +243,15 @@ class Registry:
                 replier = getattr(ctx.act, "reply_text", None)
                 if replier is None:
                     raise ActionError("current backend does not support reply", 1401)
-                msg = replier(reply_to, text)
+                try:
+                    msg = replier(reply_to, text)
+                except Exception as exc:  # quote failed (e.g. synthetic event) -> plain fallback
+                    import logging
+
+                    logging.getLogger("nekobot.actions").warning(
+                        "reply to %s failed (%s); falling back to plain message", reply_to, exc
+                    )
+                    msg = ctx.act.send(chat_type, chat_id, rest or segments)
                 if rest and _plain(rest) != text:
                     pass
             else:

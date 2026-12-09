@@ -17,7 +17,7 @@ from .config import Config
 from .demo import seed
 from .events import EventBus
 from .onebot_http import OneBotHttpServer
-from .onebot_ws import OneBotWsServer
+from .onebot_ws import ReverseWsClient, OneBotWsServer
 from .store import Store
 from .protocols.onebot12 import Ob12WsServer, OneBot12Http
 from .protocols.satori import SatoriServer
@@ -65,6 +65,7 @@ class NekoBot:
         # store emits message events -> bus -> WS clients / admin SSE
         self.store.subscribe(self.bus.emit)
 
+        self.reverse_clients: list[ReverseWsClient] = []
         self.ob12_ws: Ob12WsServer | None = None
         self.ob12_http: OneBot12Http | None = None
         self.satori: SatoriServer | None = None
@@ -202,6 +203,16 @@ class NekoBot:
         if hook.get("enabled"):
             self.webhook = WebhookNotifier(self.ctx, self.bus, dict(hook)).start()
             log.info("webhook enabled: %d url(s)", len(hook.get("urls") or []))
+        for url in self.config.onebot.get("reverse_ws_urls") or []:
+            client = ReverseWsClient(
+                str(url),
+                str(self.config.onebot.get("access_token") or ""),
+                self.bus,
+                self.ctx,
+                list(self.config.onebot.get("private_whitelist") or []),
+            ).start()
+            self.reverse_clients.append(client)
+            log.info("reverse ws client -> %s", url)
         watcher = str(self.config.watcher.get("jsonl") or "")
         if watcher:
             self.ingest = WatcherIngest(watcher, self.store, float(self.config.watcher.get("poll_seconds") or 1.0)).start()
@@ -239,6 +250,8 @@ class NekoBot:
             self.stop()
 
     def stop(self) -> None:
+        for client in getattr(self, "reverse_clients", []):
+            client.stop()
         self.stop_event.set()
         if self.ingest:
             self.ingest.stop()
