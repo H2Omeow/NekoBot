@@ -243,12 +243,15 @@ class AtSpiAct(ActBackend):
         self._xdotool("key", "--clearmodifiers", "Delete")
         query = str(chat_id)
         self._xdotool("type", "--delay", "40", query)
-        time.sleep(0.9)
-        self._xdotool("key", "--clearmodifiers", "Return")
+        time.sleep(1.2)
+        x, y, w, h = self._bounds(search)
+        self._click_at(int(x + min(w, 200) / 2), int(y + h + 52))
+        time.sleep(1.2)
+        self._xdotool("key", "--clearmodifiers", "Escape")
         if name:
             self.wait_title(name, timeout=self.window_timeout)
         else:
-            time.sleep(1.2)
+            time.sleep(1.0)
 
     # ----------------------------------------------------------------- send
     def _editor(self, frame: Any) -> Any:
@@ -660,25 +663,25 @@ class AtSpiAct(ActBackend):
         time.sleep(1.8)
         picked = False
         for node in self._walk(app):
-            name = self._name(node)
-            if target in name and self._role(node) in ("label", "static", "list item", "radio button", "check box"):
+            try:
+                role = self._role(node)
+            except Exception:
+                continue
+            if role not in ("radio button", "list item", "row", "table row", "label"):
+                continue
+            names = [self._name(node)]
+            names.extend(self._name(child) for child in self._walk(node))
+            if any(isinstance(nm, str) and target in nm for nm in names):
                 self._click(node)
-                time.sleep(0.7)
+                time.sleep(0.8)
                 picked = True
                 break
-        if not picked:
-            for node in self._walk(app):
-                if target in self._name(node):
-                    self._click(node)
-                    time.sleep(0.7)
-                    picked = True
-                    break
         if not picked:
             return False
         for node in self._walk(app):
             if self._role(node) in ("push button", "button") and self._name(node) == "确定":
                 self._click(node)
-                time.sleep(1.6)
+                time.sleep(1.8)
                 return True
         return False
 
@@ -807,20 +810,109 @@ class AtSpiAct(ActBackend):
         time.sleep(1.2)
         return len(texts)
 
-    def _ensure_chat(self, chat_type: str, chat_id: int) -> None:
-        frame = self._active_frame()
+    def _entry_text(self, node: Any) -> str:
         try:
-            editor = self._editor(frame)
-            x, y, w, h = self._bounds(editor)
-            if w > 40 and h > 10:
-                return
+            comp = node.get_component_iface()
+            if comp is not None and node.is_editable_text():
+                text = node.get_text_iface()
+                if text is not None:
+                    return text.get_text(0, -1) or ""
         except Exception:
             pass
-        self.open_chat(chat_type, chat_id, name="")
-        time.sleep(1.0)
+        try:
+            return (node.get_name() or "").strip()
+        except Exception:
+            return ""
+
+    def _clear_search(self) -> None:
+        app = self._qq_app()
+        for node in self._walk(app):
+            cls = self._class_of(node)
+            if "search" in cls and "input" in cls:
+                text = self._entry_text(node)
+                if text:
+                    self._click(node)
+                    self._xdotool("key", "--clearmodifiers", "ctrl+a")
+                    self._xdotool("key", "--clearmodifiers", "Delete")
+                    self._xdotool("key", "--clearmodifiers", "Escape")
+                    time.sleep(0.5)
+                return
+
+    def _open_by_recent(self, chat_id: int, expected: str = "") -> bool:
+        app = self._qq_app()
+        needles = [str(chat_id)]
+        if expected:
+            needles.append(expected)
+        for node in self._walk(app):
+            cls = self._class_of(node)
+            if "recent-contact-item" not in cls:
+                continue
+            names = [self._name(node)]
+            names.extend(self._name(child) for child in self._walk(node))
+            if any(isinstance(nm, str) and any(n in nm for n in needles) for nm in names):
+                self._click(node)
+                time.sleep(1.0)
+                return True
+        return False
+
+    def _focus_window(self) -> None:
+        try:
+            frame = self._active_frame()
+            x, y, w, h = self._bounds(frame)
+        except Exception:
+            return
+        try:
+            out = subprocess.run(
+                ["xdotool", "search", "--onlyvisible", "--class", "qq"],
+                capture_output=True, text=True, timeout=5,
+                env=self._env,
+            ).stdout.split()
+        except Exception:
+            return
+        for wid in out[:8]:
+            try:
+                geo = subprocess.run(
+                    ["xdotool", "getwindowgeometry", "--shell", wid],
+                    capture_output=True, text=True, timeout=5, env=self._env,
+                ).stdout
+                vals = {}
+                for line in geo.splitlines():
+                    if "=" in line:
+                        k, v = line.split("=", 1)
+                        vals[k] = int(v)
+                if abs(vals.get("WIDTH", 0) - int(w)) <= 3 and abs(vals.get("HEIGHT", 0) - int(h)) <= 3:
+                    subprocess.run(["xdotool", "windowfocus", wid], env=self._env(), check=False, timeout=5)
+                    subprocess.run(["xdotool", "windowactivate", wid], env=self._env(), check=False, timeout=5)
+                    return
+            except Exception:
+                continue
+
+    def _ensure_chat(self, chat_type: str, chat_id: int) -> None:
+        expected = ""
+        try:
+            if chat_type == "private":
+                user = self.store.friends.get(int(chat_id))
+                expected = user.name if user else ""
+            else:
+                group = self.store.groups.get(int(chat_id))
+                expected = group.name if group else ""
+        except Exception:
+            expected = ""
+        title = self.title()
+        if expected and title == expected:
+            return
+        if title and not expected:
+            return
+        self._clear_search()
+        if self._open_by_recent(chat_id, expected):
+            if not expected or self.title() == expected:
+                return
+        self.open_chat(chat_type, chat_id, name=expected)
+        time.sleep(0.8)
 
     def send(self, chat_type: str, chat_id: int, segments: list[dict[str, Any]]) -> Message:
         text = self._segments_text(segments)
+        self._focus_window()
         self._ensure_chat(chat_type, chat_id)
         frame = self._active_frame()
         editor = self._editor(frame)
