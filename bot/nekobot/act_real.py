@@ -73,6 +73,14 @@ class AtSpiAct(ActBackend):
         return [desktop.get_child_at_index(i) for i in range(desktop.get_child_count())]
 
     def _qq_app(self) -> Any:
+        for _attempt in range(6):
+            app = self._qq_app_once()
+            if app is not None:
+                return app
+            time.sleep(0.35)
+        raise NotReady("未找到 QQ 应用：请确认 QQ 正在运行且已加 --force-renderer-accessibility", 1400)
+
+    def _qq_app_once(self) -> Any | None:
         best = None
         best_frames = -1
         for app in self._desktop_apps():
@@ -98,10 +106,11 @@ class AtSpiAct(ActBackend):
             except Exception:
                 frames = 0
             if frames > best_frames:
-                best, best_frames = app, frames
-        if best is not None and best_frames > 0:
-            return best
-        raise NotReady("未找到 QQ 应用：请确认 QQ 正在运行且已加 --force-renderer-accessibility", 1400)
+                best = app
+                best_frames = frames
+        if best is None or best_frames <= 0:
+            return None
+        return best
 
     def _active_frame(self) -> Any:
         app = self._qq_app()
@@ -239,38 +248,81 @@ class AtSpiAct(ActBackend):
 
     # ------------------------------------------------------------- open chat
     def open_chat(self, chat_type: str, chat_id: int, name: str = "") -> None:
-        frame = self._active_frame()
-        def _is_search(n) -> bool:
-            cls = self._class_of(n)
-            return "main-search__search-input" in cls or "q-search__input" in cls
-
-        search = self._find(frame, _is_search)
-        if search is None:
-            app = self._qq_app()
-            search = self._find(app, _is_search)
-        if search is None:
+        container, search = self._search_entry()
+        if container is None or search is None:
             raise NotReady("找不到搜索框", 1400)
-        self._click(search)
-        self._xdotool("key", "--clearmodifiers", "ctrl+a")
-        self._xdotool("key", "--clearmodifiers", "Delete")
+
         query = str(chat_id)
-        self._xdotool("type", "--delay", "40", query)
-        time.sleep(1.2)
-        x, y, w, h = self._bounds(search)
-        self._click_xy(int(x + min(w, 200) / 2), int(y + h + 52))
-        time.sleep(1.2)
-        self._xdotool("key", "--clearmodifiers", "Escape")
+        typed = False
+        for _attempt in range(3):
+            self._click(search)
+            self._xdotool("key", "--clearmodifiers", "ctrl+a")
+            self._xdotool("key", "--clearmodifiers", "Delete")
+            time.sleep(0.2)
+            self._xdotool("type", "--delay", "120", query)
+            time.sleep(0.6)
+            if query in self._entry_text(search):
+                typed = True
+                break
+        if not typed:
+            raise NotReady(f"搜索框输入失败（{self._entry_text(search)!r}）", 1400)
+
+        time.sleep(0.8)
+        clicked = False
+        sx, sy, sw, sh = self._bounds(search)
+        for node in self._walk(self._qq_app()):
+            try:
+                nm = self._name(node)
+            except Exception:
+                continue
+            if not nm or query not in nm:
+                continue
+            x, y, w, h = self._bounds(node)
+            if y <= sy + sh:
+                continue
+            self._click(node)
+            clicked = True
+            break
+        if not clicked:
+            self._click_xy(int(sx + min(sw, 200) / 2), int(sy + sh + 78))
+        time.sleep(1.0)
+        fx, fy, fw, fh = self._bounds(self._active_frame())
+        self._click_xy(int(fx + fw * 0.6), int(fy + 140))
+        time.sleep(0.5)
         if name:
             self.wait_title(name, timeout=self.window_timeout)
         else:
             time.sleep(1.0)
 
     # ----------------------------------------------------------------- send
+    def _editor_retry(self) -> Any:
+        frame = self._active_frame()
+        try:
+            return self._editor(frame)
+        except Exception:
+            fx, fy, fw, fh = self._bounds(frame)
+            self._click_xy(int(fx + fw * 0.5), int(fy + fh * 0.55))
+            time.sleep(0.4)
+            frame = self._active_frame()
+            return self._editor(frame)
+
     def _editor(self, frame: Any) -> Any:
+        fx, fy, fw, fh = self._bounds(frame)
+        best = None
+        best_area = 0
         for node in self._walk(frame):
             cls = self._class_of(node)
-            if "ExEditor" in cls or "qq-msg-editor" in cls and "root" not in cls:
-                return node
+            if "ExEditor" not in cls and "qq-msg-editor" not in cls:
+                continue
+            x, y, w, h = self._bounds(node)
+            if y < fy + fh * 0.6 or w < 200:
+                continue
+            area = w * h
+            if area > best_area:
+                best = node
+                best_area = area
+        if best is not None:
+            return best
         # fallback: editable text with largest area near the bottom
         candidates = []
         for node in self._walk(frame):
@@ -627,15 +679,36 @@ class AtSpiAct(ActBackend):
 
     # ------------------------------------------------------------ merge forward
     def _menu_click(self, frame: Any, *names: str) -> bool:
-        for name in names:
-            item = self._find(
-                frame,
-                lambda n: self._role(n) == "menu item" and self._name(n) == name,
-            )
-            if item is not None:
-                self._click(item)
-                return True
+        scopes = [frame]
+        try:
+            app = self._qq_app()
+            if app is not None and app is not frame:
+                scopes.append(app)
+        except Exception:
+            pass
+        for scope in scopes:
+            for name in names:
+                item = self._find(
+                    scope,
+                    lambda n: self._role(n) in ("menu item", "label") and self._name(n) == name,
+                )
+                if item is not None:
+                    self._click(item)
+                    return True
         return False
+
+    def _wait_text_node(self, text: str, timeout: float = 5.0) -> Any:
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            try:
+                frame = self._active_frame()
+                node = self._find_text_node(frame, text.strip())
+            except Exception:
+                node = None
+            if node is not None:
+                return node
+            time.sleep(0.3)
+        return None
 
     def _last_text_node(self, frame: Any, text: str) -> Any:
         node = self._find_text_node(frame, text.strip())
@@ -666,6 +739,92 @@ class AtSpiAct(ActBackend):
                 if "search" in self._class_of(node) and self._role(node) in ("entry", "text", "paragraph"):
                     return fr
         return None
+
+    def _menu_visible(self, name: str) -> bool:
+        for node in self._walk(self._qq_app()):
+            try:
+                if self._role(node) == "menu item" and name in (self._name(node) or ""):
+                    return True
+            except Exception:
+                continue
+        return False
+
+    def _multiselect_on(self) -> bool:
+        for node in self._walk(self._qq_app()):
+            try:
+                if self._name(node) in ("合并转发", "逐条转发") and self._role(node) in ("label", "push button"):
+                    return True
+            except Exception:
+                continue
+        return False
+
+    def _checked_count(self) -> int:
+        count = 0
+        for node in self._walk(self._qq_app()):
+            try:
+                if self._role(node) != "check box":
+                    continue
+                states = node.get_state_set()
+                if states is not None and states.contains(Atspi.StateType.CHECKED):
+                    count += 1
+            except Exception:
+                continue
+        return count
+
+    def _dialog_open(self) -> bool:
+        for node in self._walk(self._qq_app()):
+            try:
+                if self._name(node) in ("发送给", "发送给："):
+                    return True
+            except Exception:
+                continue
+        return False
+
+    def _forward_pick(self, target: str) -> bool:
+        app = self._qq_app()
+        entry = None
+        for node in self._walk(app):
+            try:
+                if self._role(node) != "entry":
+                    continue
+                x, y, w, h = self._bounds(node)
+            except Exception:
+                continue
+            if 120 < y < 260 and 300 < x < 950 and w > 80:
+                entry = node
+                break
+        if entry is None:
+            return False
+        self._click(entry)
+        self._xdotool("key", "--clearmodifiers", "ctrl+a")
+        self._xdotool("key", "--clearmodifiers", "Delete")
+        self._xdotool("type", "--delay", "90", target)
+        time.sleep(1.6)
+        picked = False
+        for node in self._walk(app):
+            try:
+                nm = self._name(node)
+                role = self._role(node)
+                x, y, w, h = self._bounds(node)
+            except Exception:
+                continue
+            if target in (nm or "") and role in ("radio button", "label", "list item", "static"):
+                if y > 180 and x < 900:
+                    self._click(node)
+                    picked = True
+                    break
+        if not picked:
+            return False
+        time.sleep(1.0)
+        for node in self._walk(app):
+            try:
+                if self._role(node) == "push button" and self._name(node) == "确定":
+                    self._click(node)
+                    time.sleep(2.0)
+                    return True
+            except Exception:
+                continue
+        return False
 
     def _forward_pick_in_app(self, target: str) -> bool:
         app = self._qq_app()
@@ -777,7 +936,7 @@ class AtSpiAct(ActBackend):
             for _attempt in range(3):
                 try:
                     frame = self._active_frame()
-                    editor = self._editor(frame)
+                    editor = self._editor_retry()
                     self._fill_editor(editor, text)
                     self._submit(frame)
                     last_error = None
@@ -791,15 +950,28 @@ class AtSpiAct(ActBackend):
             sent_nodes.append(text)
         frame = self._active_frame()
         # right click last message -> 多选
-        last = self._last_text_node(frame, sent_nodes[-1])
-        self._click(last, button=3)
-        time.sleep(0.5)
-        if not self._menu_click(frame, "多选", "Multi-select", "Select"):
-            self._xdotool("key", "--clearmodifiers", "Escape")
+        last = self._wait_text_node(sent_nodes[-1])
+        if last is None:
+            raise NotReady("合并转发：找不到刚发送的消息节点", 1400)
+        lx, ly, lw, lh = self._bounds(last)
+        px, py = int(lx - 8), int(ly + lh / 2)
+        self._click_xy(px, py, button=3)
+        time.sleep(1.0)
+        entered = False
+        for dx, dy in ((35, 66), (35, 96), (35, 124)):
+            self._click_xy(px, py, button=3)
+            time.sleep(0.8)
+            self._click_xy(px + dx, py + dy)
+            time.sleep(0.9)
+            if self._multiselect_on():
+                entered = True
+                break
+            self._click_xy(200, 200)
+            time.sleep(0.3)
+        if not entered and not self._menu_click(frame, "多选", "Multi-select", "Select"):
             raise NotReady("合并转发：右键菜单没有「多选」", 1400)
         time.sleep(0.9)
         frame = self._active_frame()
-        cx = self._screen_circle_x(frame)
         for text in sent_nodes:
             frame = self._active_frame()
             node = self._find_text_node(frame, text.strip())
@@ -809,57 +981,100 @@ class AtSpiAct(ActBackend):
                 node = self._find_text_node(frame, text.strip())
             if node is None:
                 continue
-            x, y, w, h = self._bounds(node)
-            self._select_row_at(cx, y + h // 2)
-            time.sleep(0.25)
+            self._click(node)
+            time.sleep(0.3)
         # toolbar 合并转发
         button = None
+        frame = self._active_frame()
+        fx, fy, fw, fh = self._bounds(frame)
         for node in self._walk(frame):
-            if self._role(node) in ("push button", "button") and self._name(node) == "合并转发":
+            if self._role(node) not in ("push button", "button"):
+                continue
+            names = [self._name(node)]
+            names.extend(self._name(child) for child in self._walk(node))
+            if any(nm == "合并转发" for nm in names):
                 button = node
                 break
+        if button is None:
+            for node in self._walk(frame):
+                nm = self._name(node)
+                if nm != "合并转发":
+                    continue
+                x, y, w, h = self._bounds(node)
+                if fy + fh - 180 < y < fy + fh - 40:
+                    button = node
+                    break
         if button is None:
             for node in self._walk(frame):
                 if self._name(node) == "合并转发":
                     button = node
                     break
         if button is None:
-            raise NotReady("合并转发：找不到工具栏按钮", 1400)
-        self._click(button)
-        time.sleep(1.8)
-        if not self._forward_pick_in_app(str(chat_id)):
-            if not self._dialog_search_and_pick(str(chat_id)):
-                raise NotReady("合并转发：目标选择对话框未完成", 1400)
+            self._click_xy(int(fx + fw / 2), int(fy + fh - 99))
+        else:
+            self._click(button)
+        time.sleep(1.5)
+        if not self._dialog_open():
+            self._click_xy(int(fx + fw / 2), int(fy + fh - 99))
+            time.sleep(1.5)
+        if not self._forward_pick(str(chat_id)):
+            raise NotReady("合并转发：目标选择对话框未完成", 1400)
         time.sleep(1.2)
         return len(texts)
 
     def _entry_text(self, node: Any) -> str:
-        try:
-            comp = node.get_component_iface()
-            if comp is not None and node.is_editable_text():
-                text = node.get_text_iface()
-                if text is not None:
-                    return text.get_text(0, -1) or ""
-        except Exception:
-            pass
+        if ATSPI_OK:
+            try:
+                value = Atspi.Text.get_text(node, 0, -1)
+                if value:
+                    return value
+            except Exception:
+                pass
         try:
             return (node.get_name() or "").strip()
         except Exception:
             return ""
 
+    def _search_entry(self) -> tuple[Any | None, Any | None]:
+        for _attempt in range(8):
+            try:
+                app = self._qq_app()
+            except Exception:
+                app = None
+            container = None
+            if app is not None:
+                for node in self._walk(app):
+                    try:
+                        cls = self._class_of(node)
+                    except Exception:
+                        continue
+                    if "main-search__search-input" in cls:
+                        container = node
+                        break
+            if container is not None:
+                entry = None
+                for node in self._walk(container):
+                    try:
+                        if self._role(node) == "entry":
+                            entry = node
+                            break
+                    except Exception:
+                        continue
+                return container, entry or container
+            time.sleep(0.35)
+        return None, None
+
     def _clear_search(self) -> None:
-        app = self._qq_app()
-        for node in self._walk(app):
-            cls = self._class_of(node)
-            if "search" in cls and "input" in cls:
-                text = self._entry_text(node)
-                if text:
-                    self._click(node)
-                    self._xdotool("key", "--clearmodifiers", "ctrl+a")
-                    self._xdotool("key", "--clearmodifiers", "Delete")
-                    self._xdotool("key", "--clearmodifiers", "Escape")
-                    time.sleep(0.5)
-                return
+        container, entry = self._search_entry()
+        if container is None or entry is None:
+            return
+        if self._entry_text(entry):
+            self._click(entry)
+            self._xdotool("key", "--clearmodifiers", "ctrl+a")
+            self._xdotool("key", "--clearmodifiers", "Delete")
+            time.sleep(0.4)
+            x, y, w, h = self._bounds(container)
+            self._click_xy(int(x + 40), int(y + h + 30))
 
     def _open_by_recent(self, chat_id: int, expected: str = "") -> bool:
         app = self._qq_app()
@@ -1177,11 +1392,18 @@ class AtSpiAct(ActBackend):
     # --------------------------------------------------------------- recall
     def _find_text_node(self, frame: Any, text: str) -> Any:
         hits = []
+        fx, fy, fw, fh = self._bounds(frame)
         for node in self._walk(frame):
             name = self._name(node)
             if name == text or name.startswith(text[:24]) and text[:24] in name:
-                hits.append(node)
-        return hits[-1] if hits else None
+                x, y, w, h = self._bounds(node)
+                if x < fx + fw * 0.28 or y < fy + 40:
+                    continue
+                hits.append((y, x, node))
+        if not hits:
+            return None
+        hits.sort(key=lambda item: (item[0], item[1]))
+        return hits[-1][2]
 
     def recall(self, message_id: int) -> bool:
         msg = self.store.get_message(int(message_id))
