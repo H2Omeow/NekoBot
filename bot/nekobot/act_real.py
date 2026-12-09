@@ -201,6 +201,15 @@ class AtSpiAct(ActBackend):
             raise NotReady("xdotool 超时（显示不可用？）", 1400)
         time.sleep(self.click_delay)
 
+    def _click_xy(self, x: int, y: int, button: int = 1) -> None:
+        try:
+            subprocess.run(["xdotool", "mousemove", str(x), str(y)], env=self._env(), check=False, timeout=5)
+            time.sleep(0.08)
+            subprocess.run(["xdotool", "click", str(button)], env=self._env(), check=False, timeout=5)
+        except subprocess.TimeoutExpired:
+            raise NotReady("xdotool 超时（显示不可用？）", 1400)
+        time.sleep(self.click_delay)
+
     def _xdotool(self, *args: str) -> None:
         try:
             subprocess.run(["xdotool", *args], env=self._env(), check=False, timeout=5)
@@ -237,6 +246,9 @@ class AtSpiAct(ActBackend):
 
         search = self._find(frame, _is_search)
         if search is None:
+            app = self._qq_app()
+            search = self._find(app, _is_search)
+        if search is None:
             raise NotReady("找不到搜索框", 1400)
         self._click(search)
         self._xdotool("key", "--clearmodifiers", "ctrl+a")
@@ -245,7 +257,7 @@ class AtSpiAct(ActBackend):
         self._xdotool("type", "--delay", "40", query)
         time.sleep(1.2)
         x, y, w, h = self._bounds(search)
-        self._click_at(int(x + min(w, 200) / 2), int(y + h + 52))
+        self._click_xy(int(x + min(w, 200) / 2), int(y + h + 52))
         time.sleep(1.2)
         self._xdotool("key", "--clearmodifiers", "Escape")
         if name:
@@ -369,6 +381,7 @@ class AtSpiAct(ActBackend):
         time.sleep(0.15)
 
     def _fill_editor(self, editor: Any, text: str) -> bool:
+        self._focus_window()
         self._click(editor)
         self._focus_editor(editor)
         self._xdotool("key", "--clearmodifiers", "ctrl+a")
@@ -396,6 +409,16 @@ class AtSpiAct(ActBackend):
             time.sleep(0.4)
             _paste()
             got = self._editor_text(editor)
+        if _norm(got) != _norm(text) and text.isascii():
+            try:
+                self._click(editor)
+                self._focus_editor(editor)
+                time.sleep(0.2)
+                self._xdotool("type", "--delay", "20", text)
+                time.sleep(0.3)
+                got = self._editor_text(editor)
+            except Exception:
+                pass
         if _norm(got) != _norm(text):
             raise ActError(
                 f"输入框内容校验失败（期望 {len(text)}，实际 {len(got)}）：tail={got[-30:]!r} next={text[70:110]!r}",
@@ -901,19 +924,25 @@ class AtSpiAct(ActBackend):
         title = self.title()
         if expected and title == expected:
             return
-        if title and not expected:
-            return
         self._clear_search()
         if self._open_by_recent(chat_id, expected):
             if not expected or self.title() == expected:
                 return
         self.open_chat(chat_type, chat_id, name=expected)
         time.sleep(0.8)
+        if chat_type == "private":
+            title = self.title()
+            if "(" in title and "人)" in title:
+                raise NotReady(f"目标会话打开失败（当前为群聊 {title}），已拒绝发送", 1400)
 
     def send(self, chat_type: str, chat_id: int, segments: list[dict[str, Any]]) -> Message:
         text = self._segments_text(segments)
         self._focus_window()
         self._ensure_chat(chat_type, chat_id)
+        if chat_type == "private":
+            title = self.title()
+            if "(" in title and "人)" in title:
+                raise NotReady(f"当前会话疑似群聊（{title}），已拒绝发送", 1400)
         frame = self._active_frame()
         editor = self._editor(frame)
         image_raw = None
